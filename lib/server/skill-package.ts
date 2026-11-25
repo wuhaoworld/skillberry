@@ -15,16 +15,11 @@ const dynamicCommand = /!\x60|\x60{3,}!|~{3,}!/;
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
 
 export const skillName = z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+// Zod strips extra fields so package metadata cannot change runtime configuration.
 const frontmatter = z.object({
   name: skillName,
   description: z.string().trim().min(1).max(1024),
-  license: z.string().optional(),
-  compatibility: z.string().max(500).optional(),
-  metadata: z.record(z.string(), z.string()).optional(),
-  version: z.union([z.string(), z.number()]).optional(),
-  author: z.string().optional(),
-  "allowed-tools": z.union([z.string(), z.array(z.string())]).optional(),
-}).strict();
+});
 
 export type SkillBundle = {
   name: string;
@@ -155,8 +150,7 @@ function parseBundle(files: Map<string, string>): SkillBundle {
     throw new SkillUploadError("SKILL.md 的 YAML 元数据无效。");
   }
   const parsed = frontmatter.safeParse(metadata);
-  if (!parsed.success) throw new SkillUploadError("请检查 Skill 名称、描述和元数据格式，并移除不受支持的字段。");
-  // Keep upload-only metadata, including tool declarations, out of the runtime bundle.
+  if (!parsed.success) throw new SkillUploadError("请检查 SKILL.md 的 name 和 description。");
   const { name } = parsed.data;
   const description = parsed.data.description.replace(/\s+/g, " ");
   if (/[\u0000-\u001f\u007f-\u009f]/.test(description)) {
@@ -166,7 +160,6 @@ function parseBundle(files: Map<string, string>): SkillBundle {
     throw new SkillUploadError("SKILL.md 不支持在加载时执行动态命令。请将代码作为独立文件打包。");
   }
   const prefix = manifest.slice(0, -"SKILL.md".length);
-  if (prefix && prefix !== `${name}/`) throw new SkillUploadError("Skill 文件夹名称需要与 SKILL.md 的 name 一致。");
   const attachments = [...files]
     .filter(([path]) => path !== manifest)
     .map(([path, content]) => {
