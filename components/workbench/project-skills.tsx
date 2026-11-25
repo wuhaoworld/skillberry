@@ -5,7 +5,7 @@ import { FileText, Layers, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
-import { skillZipLimit, type InstalledSkill, type SkillPreview } from "@/lib/workbench";
+import { skillZipLimit, skillZipLimitMb, type InstalledSkill, type SkillPreview } from "@/lib/workbench";
 
 type UploadPreview = SkillPreview & { archive: File };
 
@@ -48,7 +48,7 @@ export function ProjectSkills({ projectId, onChange }: {
     setError("");
     setDialogError("");
     if (!/\.zip$/i.test(archive.name) || archive.size > skillZipLimit) {
-      setError("请选择不超过 2 MB 的 ZIP 压缩包。");
+      setError(`请选择不超过 ${skillZipLimitMb} MB 的 ZIP 压缩包。`);
       return;
     }
     setPending("preview");

@@ -1,8 +1,9 @@
 import { JSON_SCHEMA, load } from "js-yaml";
 import { fromBufferPromise } from "yauzl";
 import { z } from "zod";
-import { skillZipLimit } from "@/lib/workbench";
+import { skillZipLimit, skillZipLimitMb } from "@/lib/workbench";
 
+const zipLimitMessage = `ZIP 压缩包大小不能超过 ${skillZipLimitMb} MB。`;
 const fileLimit = 256 * 1024;
 const unpackedLimit = 5 * 1024 * 1024;
 const maxFiles = 50;
@@ -44,7 +45,7 @@ export async function parseSkillUpload(request: Request): Promise<SkillBundle> {
     throw new SkillUploadError("请选择一个 ZIP 压缩包。");
   }
   if (Number(request.headers.get("content-length")) > skillZipLimit) {
-    throw new SkillUploadError("ZIP 压缩包大小不能超过 2 MB。", 413);
+    throw new SkillUploadError(zipLimitMessage, 413);
   }
 
   const reader = request.body.getReader();
@@ -57,7 +58,7 @@ export async function parseSkillUpload(request: Request): Promise<SkillBundle> {
       size += value.byteLength;
       if (size > skillZipLimit) {
         void reader.cancel().catch(() => undefined);
-        throw new SkillUploadError("ZIP 压缩包大小不能超过 2 MB。", 413);
+        throw new SkillUploadError(zipLimitMessage, 413);
       }
       chunks.push(value);
     }

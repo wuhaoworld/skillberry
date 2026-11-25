@@ -8,7 +8,8 @@ export type Project = {
   enabledSkills: string[];
 };
 
-export const skillZipLimit = 2 * 1024 * 1024;
+export const skillZipLimitMb = 20;
+export const skillZipLimit = skillZipLimitMb * 1024 * 1024;
 
 export type InstalledSkill = {
   name: string;
