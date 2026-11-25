@@ -4,10 +4,9 @@ import { z } from "zod";
 import { skillZipLimit, skillZipLimitMb } from "@/lib/workbench";
 
 const zipLimitMessage = `ZIP 压缩包大小不能超过 ${skillZipLimitMb} MB。`;
-const fileLimit = 256 * 1024;
-const unpackedLimit = 5 * 1024 * 1024;
-const maxFiles = 50;
-const maxEntries = 100;
+const unpackedLimitMb = 100;
+const unpackedLimit = unpackedLimitMb * 1024 * 1024;
+const maxFiles = 100;
 const textFile = /\.(md|txt|json|ya?ml|csv|tsv|xml|toml)$/i;
 const sourceFile = /\.(py|pyw|sh|bash|zsh|fish|ps1|bat|cmd|[cm]?js|[cm]?ts|jsx|tsx|rb|lua|pl|php|r|go|rs|java|kt|kts|swift|c|cc|cpp|h|hpp|cs|scala|sql|awk|html?|css|scss|less|vue|svelte)$/i;
 const buildFile = /^(makefile|gnumakefile|dockerfile|cmakelists\.txt)$/i;
@@ -82,7 +81,6 @@ async function readArchive(bytes: Buffer) {
   const entries = new Map<string, boolean>();
   let total = 0;
   try {
-    if (archive.entryCount > maxEntries) throw new SkillUploadError("ZIP 中的条目过多。", 413);
     for await (const entry of archive.eachEntry()) {
       const directory = entry.fileName.endsWith("/");
       const path = entry.fileName.replace(/\/$/, "").normalize("NFC");
@@ -106,9 +104,12 @@ async function readArchive(bytes: Buffer) {
       if (!textFile.test(path) && !sourceFile.test(path) && !buildFile.test(parts.at(-1)!)) {
         throw new SkillUploadError(`${path} 不是支持的文本或源码文件。`);
       }
+      if (files.size >= maxFiles) {
+        throw new SkillUploadError(`ZIP 中的文件不能超过 ${maxFiles} 个（含 SKILL.md）。`, 413);
+      }
       total += entry.uncompressedSize;
-      if (files.size >= maxFiles || total > unpackedLimit || entry.uncompressedSize > fileLimit) {
-        throw new SkillUploadError(`${path} 超出了文件数量或解压大小限制。`, 413);
+      if (total > unpackedLimit) {
+        throw new SkillUploadError(`加入 ${path} 后，ZIP 解压总大小超过 ${unpackedLimitMb} MB。`, 413);
       }
       const chunks: Buffer[] = [];
       const stream = await archive.openReadStreamPromise(entry);
