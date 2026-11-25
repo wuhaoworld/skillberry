@@ -4,7 +4,9 @@
 
 ## 本机运行
 
-使用 Node.js 24 和 npm。在 `.env.local` 中配置 Vercel Sandbox 凭证和模型凭证。Sandbox 可用 `VERCEL_OIDC_TOKEN`，也可用 `VERCEL_TOKEN`、`VERCEL_TEAM_ID` 与 `VERCEL_PROJECT_ID`。模型使用 `AI_GATEWAY_API_KEY` 或 `ANTHROPIC_API_KEY`，默认 Claude Sonnet 4.6，也可选择 Claude Haiku 4.5。
+使用 Node.js 24.15.0 或更新的 24.x 版本。使用 nvm 时，可在项目目录运行 `nvm install` 和 `nvm use`，自动使用 `.nvmrc` 指定的版本。
+
+在 `.env.local` 中配置 Vercel Sandbox 凭证和模型凭证。Sandbox 可用 `VERCEL_OIDC_TOKEN`，也可用 `VERCEL_TOKEN`、`VERCEL_TEAM_ID` 与 `VERCEL_PROJECT_ID`。模型使用 `AI_GATEWAY_API_KEY` 或 `ANTHROPIC_API_KEY`，默认 Claude Sonnet 4.6，也可选择 Claude Haiku 4.5。
 
 ```bash
 npm ci
