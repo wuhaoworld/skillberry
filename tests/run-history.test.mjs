@@ -85,6 +85,31 @@ test("retry fences the old attempt and stop saves output and the terminal status
   assert.deepEqual(next.resume, resume);
 });
 
+test("attachment-only turns preserve file order and retry with the original attachments", () => {
+  const run = createRun("");
+  const attachments = [
+    { filename: "OKR.md", mediaType: "text/plain", data: Buffer.from("# OKR").toString("base64") },
+    { filename: "notes.txt", mediaType: "text/plain", data: Buffer.from("notes").toString("base64") },
+  ];
+  const first = store.beginRun({ ...run, attachments });
+  assert.deepEqual(first.attachments, attachments);
+  assert.equal(complete(run, first.attemptId, { status: "failed", error: store.retryableStartupError }), "failed");
+  const history = store.getTaskHistory(run.taskId);
+  assert.equal(history.task.title, "OKR.md");
+  assert.deepEqual(history.runs[0].messages[0].parts, attachments.map((file, position) => ({
+    type: "file",
+    filename: file.filename,
+    mediaType: file.mediaType,
+    url: `/api/tasks/${run.taskId}/attachments/${run.id}/${position}`,
+  })));
+  assert.deepEqual({ ...store.getRunAttachment(run.taskId, run.id, 0) }, attachments[0]);
+  assert.equal(store.getRunAttachment(randomUUID(), run.id, 0), undefined);
+
+  const retry = store.beginRun({ ...run, retry: true });
+  assert.ok(retry.attemptId);
+  assert.deepEqual(retry.attachments.map(file => ({ ...file })), attachments);
+});
+
 test("recovery waits for shutdown and never stops a replacement session", async t => {
   let sessionId = "original";
   let status = "running";

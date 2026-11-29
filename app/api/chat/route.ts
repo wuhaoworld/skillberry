@@ -2,6 +2,8 @@ import { consumeStream, createUIMessageStream, createUIMessageStreamResponse, re
 import type { HarnessAgentResumeSessionState, HarnessAgentSession } from "@ai-sdk/harness/agent";
 import { after } from "next/server";
 import { z } from "zod";
+import { attachmentLimitMessage, attachmentTypeMessage } from "@/lib/chat-attachments";
+import { attachmentPrompt, chatAttachmentsSchema } from "@/lib/server/chat-attachments";
 import { availableModels, keepProjectAwake, networkSession, openProject, projectAgent, WorkspaceUnavailable } from "@/lib/server/environment";
 import type { SkillBundle } from "@/lib/server/skill-package";
 import { recoverRuns } from "@/lib/server/run-recovery";
@@ -9,7 +11,10 @@ import { attachRunSandbox, beginRun, deferRunRecovery, endRun, heartbeat, ownsRu
 import type { RunStatus } from "@/lib/workbench";
 
 const runKey = z.object({ taskId: z.uuid(), id: z.uuid() });
-const send = runKey.extend({ projectId: z.uuid(), model: z.string(), text: z.string().trim().min(1).max(20_000), retry: z.boolean().optional() });
+const send = runKey.extend({
+  projectId: z.uuid(), model: z.string(), text: z.string().trim().max(20_000),
+  retry: z.boolean().optional(), attachments: z.unknown().optional(),
+});
 const skillCall = z.object({ skill: z.string() });
 const skillFileCall = z.object({ name: z.string(), path: z.string() });
 const contextError = "原对话上下文已无法恢复。请在此项目中新建对话。";
@@ -98,7 +103,12 @@ export async function DELETE(request: Request) {
 export async function POST(request: Request) {
   const body = send.safeParse(await request.json().catch(() => null));
   if (!body.success) return new Response("请选择项目和模型，并输入有效任务描述。", { status: 400 });
-  const input = body.data;
+  const files = chatAttachmentsSchema.safeParse(body.data.attachments ?? []);
+  if (!files.success) return new Response(`${attachmentTypeMessage}${attachmentLimitMessage}`, { status: 400 });
+  const input = { ...body.data, attachments: files.data };
+  if (!input.text && !input.retry && !input.attachments.length) {
+    return new Response("请输入任务描述或添加附件。", { status: 400 });
+  }
   if (!availableModels().some(model => model.id === input.model)) {
     return new Response("该模型当前不可用，请重新选择。", { status: 400 });
   }
@@ -169,7 +179,10 @@ export async function POST(request: Request) {
         writer.write({ type: "data-stage", data: "Agent 正在执行" });
         turnStarted = true;
         const result = await settleAfterAbort(
-          agent.stream({ session, options: { model: input.model }, prompt: input.text, abortSignal: signal }), signal,
+          agent.stream({
+            session, options: { model: input.model },
+            prompt: attachmentPrompt(input.text, accepted.attachments), abortSignal: signal,
+          }), signal,
         );
 
         let lastSave = 0;

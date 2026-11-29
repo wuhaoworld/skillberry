@@ -2,10 +2,12 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useChat } from "@ai-sdk/react";
-import { DefaultChatTransport, isToolUIPart, getToolName, type UIMessage } from "ai";
+import { DefaultChatTransport, isToolUIPart, getToolName, type FileUIPart, type UIMessage } from "ai";
 import { cn } from "cn";
 import { ArrowUp, Check, ChevronDown, FilePenLine, FileText, Folder, Layers, LoaderCircle, Plus, Square } from "lucide-react";
 import { Streamdown } from "streamdown";
+import { ChatAttachmentCard } from "./chat-attachment-card";
+import { AttachmentGroup } from "@/components/ui/attachment";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,6 +21,10 @@ import {
   MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport,
 } from "@/components/ui/message-scroller";
 import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
+import {
+  attachmentAccept, attachmentCountLimit, attachmentLimitMessage, attachmentMediaType,
+  attachmentTextLimit, attachmentTotalLimit, attachmentTypeMessage, type ChatAttachment,
+} from "@/lib/chat-attachments";
 import type { Model, Project, Task, TaskHistory, TaskHistoryRun } from "@/lib/workbench";
 import { SkillPicker } from "./skill-picker";
 
@@ -51,9 +57,23 @@ const labels = {
   failed: "执行失败",
 };
 
+function readAttachment(file: File, mediaType: ChatAttachment["mediaType"]) {
+  return new Promise<ChatAttachment>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve({
+      filename: file.name, mediaType, data: String(reader.result).split(",", 2)[1],
+    });
+    reader.onerror = reject;
+    reader.onabort = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
 export function Conversation(props: Props) {
   const { id, existing, project, task: summary, modelOptions, refresh } = props;
   const [draft, setDraft] = useState("");
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [readingAttachments, setReadingAttachments] = useState(false);
   const [selectedModel, setSelectedModel] = useState("");
   const [stage, setStage] = useState("");
   const [pendingRun, setPendingRun] = useState("");
@@ -67,7 +87,8 @@ export function Conversation(props: Props) {
   const [olderError, setOlderError] = useState("");
   const historyRuns = useRef<TaskHistoryRun[]>([]);
   const accepted = useRef(false);
-  const requestKey = useRef<{ text: string; projectId: string; model: string; id: string }>(null);
+  const requestKey = useRef<{ text: string; projectId: string; model: string; id: string; attachments: ChatAttachment[] }>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const form = useRef<HTMLFormElement>(null);
   const section = useRef<HTMLElement>(null);
   const composer = useRef<HTMLDivElement>(null);
@@ -96,7 +117,8 @@ export function Conversation(props: Props) {
   const stopping = Boolean(runId && (stoppingRun === runId || task?.stopping && task.runId === runId));
   const model = selectedModel || (modelOptions.some(item => item.id === task?.model) ? task?.model : modelOptions[0]?.id);
   const modelName = modelOptions.find(item => item.id === model)?.name;
-  const canSend = Boolean(id && historyReady && project?.status === "ready" && modelName && draft.trim() && !running && !props.busy && !task?.contextLost);
+  const canSend = Boolean(id && historyReady && project?.status === "ready" && modelName && (draft.trim() || attachments.length)
+    && !readingAttachments && !running && !props.busy && !task?.contextLost);
   const summaryStatus = summary?.status;
   const summaryRun = summary?.runId;
 
@@ -178,26 +200,61 @@ export function Conversation(props: Props) {
     return () => observer.disconnect();
   }, [isChat]);
 
-  async function runPrompt(text: string, key: string, modelId: string, retry = false) {
+  async function addAttachments(event: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = "";
+    if (!files.length) return;
+    setActionError("");
+    const existingBytes = attachments.reduce((total, file) =>
+      total + file.data.length * 3 / 4 - (file.data.endsWith("==") ? 2 : Number(file.data.endsWith("="))), 0);
+    if (files.length + attachments.length > attachmentCountLimit ||
+        files.reduce((total, file) => total + file.size, existingBytes) > attachmentTotalLimit) {
+      setActionError(attachmentLimitMessage);
+      return;
+    }
+    setReadingAttachments(true);
+    try {
+      const next = await Promise.all(files.map(async file => {
+        const mediaType = attachmentMediaType(file);
+        if (!mediaType) throw new Error(attachmentTypeMessage);
+        if (mediaType === "text/plain" && file.size > attachmentTextLimit) throw new Error(attachmentLimitMessage);
+        return readAttachment(file, mediaType);
+      }));
+      setAttachments(current => [...current, ...next]);
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : "无法读取附件，请重新选择。");
+    } finally {
+      setReadingAttachments(false);
+    }
+  }
+
+  async function runPrompt(text: string, key: string, modelId: string, retryMessage?: UIMessage) {
     if (!project) return;
-    requestKey.current = { id: key, text, projectId: project.id, model: modelId };
+    const retry = Boolean(retryMessage);
+    requestKey.current = { id: key, text, projectId: project.id, model: modelId, attachments };
     setPendingRun(key);
     setStoppingRun("");
     setActionError("");
     setStage("正在准备工作区");
     clearError();
-    if (!retry) setDraft("");
+    if (!retry) {
+      setDraft("");
+      setAttachments([]);
+    }
     accepted.current = false;
+    const parts: UIMessage["parts"] = retryMessage?.parts ?? attachments.map(toFilePart);
+    if (!retry && text) parts.push({ type: "text", text });
     try {
       await sendMessage(
-        { id: key, messageId: retry ? key : undefined, role: "user", parts: [{ type: "text", text }] },
-        { body: { id: key, taskId: id, projectId: project.id, model: modelId, text, retry } },
+        { id: key, messageId: retry ? key : undefined, role: "user", parts },
+        { body: { id: key, taskId: id, projectId: project.id, model: modelId, text, retry, attachments: retry ? undefined : attachments } },
       );
     } catch {
       setActionError("提交失败，请刷新任务记录后重试。");
     } finally {
       if (!accepted.current && !retry) {
         setDraft(current => current || text);
+        setAttachments(attachments);
         setMessages(current => current.filter(message => message.id !== key));
       } else {
         requestKey.current = null;
@@ -212,14 +269,14 @@ export function Conversation(props: Props) {
     if (!canSend || !project || !model) return;
     const text = draft.trim();
     const previous = requestKey.current;
-    const key = previous?.text === text && previous.projectId === project.id && previous.model === model
+    const key = previous?.text === text && previous.projectId === project.id && previous.model === model && previous.attachments === attachments
       ? previous.id : crypto.randomUUID();
     void runPrompt(text, key, model);
   }
 
-  const retryMessage = task?.retryable && !running && !props.busy && project?.status === "ready"
+  const retryMessage = task?.retryable && !running && !readingAttachments && !props.busy && project?.status === "ready"
     && modelOptions.some(item => item.id === task.model)
-    ? messages.find(message => message.id === task.runId)?.parts.find(part => part.type === "text")
+    ? messages.find(message => message.id === task.runId)
     : undefined;
 
   async function stop() {
@@ -332,7 +389,18 @@ export function Conversation(props: Props) {
             </div>
           )}
           <form ref={form} onSubmit={submit}>
+            <input ref={fileInput} type="file" multiple accept={attachmentAccept} className="hidden" onChange={addAttachments} />
             <InputGroup className="min-h-[117px] rounded-2xl bg-card text-card-foreground has-[[data-slot=input-group-control]:focus-visible]:border-input has-[[data-slot=input-group-control]:focus-visible]:ring-0 dark:bg-card">
+              {attachments.length > 0 && (
+                <AttachmentGroup className="w-full px-4 pt-3.5 pb-0" aria-label="待发送附件">
+                  {attachments.map((file, index) => (
+                    <ChatAttachmentCard key={index} file={toFilePart(file)} onRemove={() => {
+                      setAttachments(current => current.filter((_, position) => position !== index));
+                      setActionError("");
+                    }} />
+                  ))}
+                </AttachmentGroup>
+              )}
               <InputGroupTextarea aria-label="任务描述"
                 className="max-h-[min(26vh,210px)] min-h-[65px] px-4 pt-3.5 pb-1.5 text-[15px] md:text-[15px]"
                 value={draft} maxLength={20_000}
@@ -345,9 +413,12 @@ export function Conversation(props: Props) {
                   }
                 }} />
               <InputGroupAddon align="block-end" className="flex-wrap justify-end px-2.75 pt-1.25 pb-2.75">
+                <Button type="button" variant="ghost" size="icon" className="mr-auto shrink-0 rounded-full text-foreground"
+                  aria-label="添加附件" title="添加附件" disabled={running || readingAttachments}
+                  onClick={() => fileInput.current?.click()}><Plus className="size-5" /></Button>
                 {task && retryMessage && (
-                  <Button type="button" variant="ghost" className="mr-auto"
-                    onClick={() => void runPrompt(retryMessage.text, task.runId, task.model, true)}>重试本轮</Button>
+                  <Button type="button" variant="ghost"
+                    onClick={() => void runPrompt(retryMessage.parts.find(part => part.type === "text")?.text ?? "", task.runId, task.model, retryMessage)}>重试本轮</Button>
                 )}
                 {project && (
                   <SkillPicker key={project.id} project={project} disabled={running}
@@ -382,12 +453,22 @@ export function Conversation(props: Props) {
   );
 }
 
+function toFilePart({ filename, mediaType, data }: ChatAttachment): FileUIPart {
+  return { type: "file", filename, mediaType, url: mediaType.startsWith("image/") ? `data:${mediaType};base64,${data}` : "" };
+}
+
 function ChatMessage({ message, running }: { message: UIMessage; running: boolean }) {
   const user = message.role === "user";
   const assistant = message.role === "assistant";
+  const files = message.parts.filter(part => part.type === "file");
   return (
     <Message align={user ? "end" : "start"}>
       <MessageContent>
+        {files.length > 0 && (
+          <AttachmentGroup className="max-w-full" aria-label="消息附件">
+            {files.map((file, index) => <ChatAttachmentCard key={index} file={file} />)}
+          </AttachmentGroup>
+        )}
         {message.parts.map((part, index) => {
           if (part.type === "text") {
             return (

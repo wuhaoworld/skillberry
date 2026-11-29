@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { UIMessage } from "ai";
+import type { ChatAttachment } from "@/lib/chat-attachments";
 import type { HarnessAgentResumeSessionState } from "@ai-sdk/harness/agent";
 import type { InstalledSkill, Project, RunStatus, Task, TaskHistory } from "@/lib/workbench";
 import type { SkillBundle } from "./skill-package";
@@ -38,6 +39,11 @@ function openStore() {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS one_run_per_project ON runs(projectId) WHERE status = 'running';
     CREATE INDEX IF NOT EXISTS task_runs ON runs(taskId);
+    CREATE TABLE IF NOT EXISTS run_attachments (
+      runId TEXT NOT NULL REFERENCES runs(id), position INTEGER NOT NULL,
+      filename TEXT NOT NULL, mediaType TEXT NOT NULL, data TEXT NOT NULL,
+      PRIMARY KEY (runId, position)
+    );
     CREATE TABLE IF NOT EXISTS skill_versions (
       id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES projects(id), name TEXT NOT NULL,
       digest TEXT NOT NULL, description TEXT NOT NULL, bundle TEXT NOT NULL, fileCount INTEGER NOT NULL,
@@ -245,14 +251,32 @@ export function getTaskHistory(id: string, { before, since, revision }: {
   const page = rows.slice(0, historyPageSize);
   if (since === undefined) page.reverse();
   const runs = page.map(run => {
-    const user: UIMessage = { id: String(run.id), role: "user", parts: [{ type: "text", text: String(run.prompt) }] };
+    const parts: UIMessage["parts"] = db().prepare(
+      "SELECT position, filename, mediaType FROM run_attachments WHERE runId = ? ORDER BY position",
+    ).all(run.id).map(file => ({
+      type: "file",
+      filename: String(file.filename),
+      mediaType: String(file.mediaType),
+      url: `/api/tasks/${id}/attachments/${run.id}/${file.position}`,
+    }));
+    if (run.prompt) parts.push({ type: "text", text: String(run.prompt) });
+    const user: UIMessage = { id: String(run.id), role: "user", parts };
     const messages = run.response ? [user, JSON.parse(String(run.response)) as UIMessage] : [user];
     return { cursor: Number(run.cursor), revision: Number(run.revision), messages };
   });
   return { task: taskSummary(summary), runs, hasMore };
 }
 
-export function beginRun(input: { id: string; taskId: string; projectId: string; model: string; text: string; retry?: boolean }) {
+export function getRunAttachment(taskId: string, runId: string, position: number) {
+  return db().prepare(`
+    SELECT a.filename, a.mediaType, a.data FROM run_attachments a
+    JOIN runs r ON r.id = a.runId WHERE r.taskId = ? AND a.runId = ? AND a.position = ?
+  `).get(taskId, runId, position) as ChatAttachment | undefined;
+}
+
+export function beginRun(input: {
+  id: string; taskId: string; projectId: string; model: string; text: string; retry?: boolean; attachments?: ChatAttachment[];
+}) {
   return transaction(() => {
     const project = db().prepare("SELECT status FROM projects WHERE id = ?").get(input.projectId);
     if (project?.status !== "ready") return { error: "请选择一个已就绪的项目。" };
@@ -281,7 +305,11 @@ export function beginRun(input: { id: string; taskId: string; projectId: string;
 
     const now = Date.now();
     const attemptId = randomUUID();
-    const text = input.text.replace(/\s+/g, " ");
+    const attachments = input.retry
+      ? db().prepare("SELECT filename, mediaType, data FROM run_attachments WHERE runId = ? ORDER BY position")
+        .all(input.id) as ChatAttachment[]
+      : input.attachments ?? [];
+    const text = (input.text || attachments[0]?.filename || "").replace(/\s+/g, " ");
     const characters = Array.from(text);
     const title = characters.length > 32 ? characters.slice(0, 32).join("") + "…" : text;
     db().prepare(`
@@ -299,6 +327,10 @@ export function beginRun(input: { id: string; taskId: string; projectId: string;
         INSERT INTO runs (id, taskId, projectId, model, status, lease, prompt, attemptId)
         VALUES (?, ?, ?, ?, 'running', ?, ?, ?)
       `).run(input.id, input.taskId, input.projectId, input.model, now + leaseDuration, input.text, attemptId);
+      const insertAttachment = db().prepare("INSERT INTO run_attachments VALUES (?, ?, ?, ?, ?)");
+      for (const [position, file] of attachments.entries()) {
+        insertAttachment.run(input.id, position, file.filename, file.mediaType, file.data);
+      }
       db().prepare(`
         INSERT INTO run_skills (runId, versionId)
         SELECT ?, versionId FROM skills WHERE projectId = ? AND enabled = 1
@@ -308,7 +340,7 @@ export function beginRun(input: { id: string; taskId: string; projectId: string;
       SELECT v.bundle FROM run_skills r JOIN skill_versions v ON v.id = r.versionId
       WHERE r.runId = ? ORDER BY v.name
     `).all(input.id).map(row => JSON.parse(String(row.bundle)) as SkillBundle);
-    return { attemptId, skills, resume: task?.resume ? JSON.parse(String(task.resume)) as HarnessAgentResumeSessionState : undefined };
+    return { attemptId, skills, attachments, resume: task?.resume ? JSON.parse(String(task.resume)) as HarnessAgentResumeSessionState : undefined };
   });
 }
 
