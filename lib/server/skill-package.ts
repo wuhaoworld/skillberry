@@ -1,7 +1,7 @@
 import { JSON_SCHEMA, load } from "js-yaml";
 import { fromBufferPromise } from "yauzl";
 import { z } from "zod";
-import { skillZipLimit, skillZipLimitMb } from "@/lib/workbench";
+import { skillZipLimit, skillZipLimitMb, type SkillMetadataField } from "@/lib/workbench";
 
 const zipLimitMessage = `ZIP 压缩包大小不能超过 ${skillZipLimitMb} MB。`;
 const unpackedLimitMb = 100;
@@ -15,7 +15,7 @@ const dynamicCommand = /!\x60|\x60{3,}!|~{3,}!/;
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
 
 export const skillName = z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
-// Zod strips extra fields so package metadata cannot change runtime configuration.
+// Runtime configuration uses only these validated fields.
 const frontmatter = z.object({
   name: skillName,
   description: z.string().trim().min(1).max(1024),
@@ -26,6 +26,7 @@ export type SkillBundle = {
   description: string;
   content: string;
   files: { path: string; content: string }[];
+  metadata?: SkillMetadataField[];
 };
 
 export class SkillUploadError extends Error {
@@ -169,5 +170,16 @@ function parseBundle(files: Map<string, string>): SkillBundle {
       return { path: path.slice(prefix.length), content };
     })
     .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-  return { name, description, content: sections[2], files: attachments };
+  const extraFields = Object.entries(metadata as Record<string, unknown>)
+    .filter(([key]) => key !== "name" && key !== "description")
+    .map(([key, value]) => ({ key, value: typeof value === "string" ? value : JSON.stringify(value, null, 2) }));
+  const bundle: SkillBundle = { name, description, content: sections[2], files: attachments };
+  if (extraFields.length || parsed.data.description !== description) {
+    bundle.metadata = [
+      { key: "name", value: name },
+      { key: "description", value: parsed.data.description },
+      ...extraFields,
+    ];
+  }
+  return bundle;
 }

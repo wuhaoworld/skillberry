@@ -117,6 +117,14 @@ export function getProjectSkill(projectId: string, name: string) {
   return row && installedSkill(row);
 }
 
+export function getInstalledSkillBundle(projectId: string, name: string, versionId: string) {
+  const row = db().prepare(`
+    SELECT v.bundle FROM skills s JOIN skill_versions v ON v.id = s.versionId
+    WHERE s.projectId = ? AND s.name = ? AND s.versionId = ?
+  `).get(projectId, name, versionId);
+  return row ? JSON.parse(String(row.bundle)) as SkillBundle : undefined;
+}
+
 export function installProjectSkill(projectId: string, bundle: SkillBundle, expectedVersion: string | null) {
   const { name, description, files } = bundle;
   const serialized = JSON.stringify(bundle);

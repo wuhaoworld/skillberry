@@ -152,10 +152,12 @@ export function projectAgent(sandbox: Sandbox, signal: AbortSignal, skills: Skil
     prepareCall: ({ options, ...settings }) => ({
       ...settings,
       model: options.model,
-      skills: skills.map(skill => ({
-        ...skill,
+      skills: skills.map(({ name, description, content, files }) => ({
+        name,
+        content,
+        files,
         // This adapter interpolates the description as a YAML scalar.
-        description: JSON.stringify(skill.description),
+        description: JSON.stringify(description),
       })),
     }),
     sandboxConfig: { workDir },

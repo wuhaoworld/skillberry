@@ -3,9 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import { FileText, Layers, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import { skillZipLimit, skillZipLimitMb, type InstalledSkill, type SkillPreview } from "@/lib/workbench";
+import { SkillDetailDialog } from "./skill-detail";
 
 type UploadPreview = SkillPreview & { archive: File };
 
@@ -152,30 +153,39 @@ export function ProjectSkills({ projectId, onChange }: {
         </div>
       )}
       {!!skills?.length && (
-        <ul className="grid grid-cols-2 gap-3 sm:gap-4">
-          {skills.map(skill => (
-            <li key={skill.name} className="@container flex h-44 min-w-0 flex-col gap-2 rounded-xl border bg-card p-3 text-card-foreground sm:p-4">
-              <div className="flex min-w-0 shrink-0 items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="shrink-0 rounded-lg bg-muted p-2 @max-[10rem]:hidden"><Layers className="size-4 text-muted-foreground" /></span>
-                  <h3 className="truncate text-sm font-semibold" title={skill.name}>{skill.name}</h3>
-                </div>
-                <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground hover:text-destructive"
-                  aria-label={`删除 ${skill.name}`} disabled={Boolean(pending)}
-                  onClick={() => { setDialogError(""); setRemove(skill); }}><Trash2 className="size-4" /></Button>
-              </div>
-              <p className="line-clamp-3 text-sm/5 text-muted-foreground wrap-anywhere" title={skill.description}>{skill.description}</p>
-              <div className="mt-auto flex shrink-0 items-center justify-between gap-2 border-t pt-2 text-xs text-muted-foreground">
-                <span className="flex items-center gap-1.5"><FileText className="size-3.5 shrink-0 @max-[10rem]:hidden" />{skill.fileCount} 个文件</span>
-                <span className="flex shrink-0 items-center gap-3">
-                  <span className="@max-[10rem]:sr-only">{skill.enabled ? "已启用" : "已停用"}</span>
-                  <Switch aria-label={`启用 ${skill.name}`} checked={skill.enabled} disabled={Boolean(pending)}
-                    onCheckedChange={enabled => changeSkill(skill, enabled)} />
-                </span>
-              </div>
-            </li>
-          ))}
-        </ul>
+        <Dialog<InstalledSkill>>
+          {({ payload }) => (
+            <>
+              <ul className="grid grid-cols-2 gap-3 sm:gap-4">
+                {skills.map(skill => (
+                  <li key={skill.name} className="@container relative flex h-44 min-w-0 flex-col gap-2 rounded-xl border bg-card p-3 text-card-foreground transition-colors has-[button[data-slot=dialog-trigger]:hover]:border-foreground/25 sm:p-4">
+                    <DialogTrigger payload={skill} aria-label={`查看 ${skill.name} 详情`}
+                      className="absolute inset-0 cursor-pointer rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+                    <div className="flex min-w-0 shrink-0 items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="shrink-0 rounded-lg bg-muted p-2 @max-[10rem]:hidden"><Layers className="size-4 text-muted-foreground" /></span>
+                        <h3 className="truncate text-sm font-semibold" title={skill.name}>{skill.name}</h3>
+                      </div>
+                      <Button type="button" variant="ghost" size="icon-sm" className="relative shrink-0 text-muted-foreground hover:text-destructive"
+                        aria-label={`删除 ${skill.name}`} disabled={Boolean(pending)}
+                        onClick={() => { setDialogError(""); setRemove(skill); }}><Trash2 className="size-4" /></Button>
+                    </div>
+                    <p className="line-clamp-3 text-sm/5 text-muted-foreground wrap-anywhere" title={skill.description}>{skill.description}</p>
+                    <div className="mt-auto flex shrink-0 items-center justify-between gap-2 border-t pt-2 text-xs text-muted-foreground">
+                      <span className="flex items-center gap-1.5"><FileText className="size-3.5 shrink-0 @max-[10rem]:hidden" />{skill.fileCount} 个文件</span>
+                      <span className="flex shrink-0 items-center gap-3">
+                        <span className="@max-[10rem]:sr-only">{skill.enabled ? "已启用" : "已停用"}</span>
+                        <Switch className="relative" aria-label={`启用 ${skill.name}`} checked={skill.enabled} disabled={Boolean(pending)}
+                          onCheckedChange={enabled => changeSkill(skill, enabled)} />
+                      </span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              {payload && <SkillDetailDialog key={payload.versionId} url={url} skill={payload} />}
+            </>
+          )}
+        </Dialog>
       )}
       <Dialog open={Boolean(preview)} onOpenChange={open => { if (!open && !pending) setPreview(undefined); }}>
         <DialogContent showCloseButton={!pending}>

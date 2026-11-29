@@ -24,6 +24,14 @@ export type SkillPreview = Pick<InstalledSkill, "name" | "description"> & {
   currentVersionId: string | null;
 };
 
+export type SkillMetadataField = { key: string; value: string };
+export type SkillFilePreview = { content: string; truncated: boolean };
+export type SkillDetail = {
+  files: string[];
+  metadata: SkillMetadataField[];
+  manifest: SkillFilePreview;
+};
+
 export type RunStatus = "running" | "completed" | "failed" | "stopped";
 
 export type Task = {

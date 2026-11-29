@@ -324,7 +324,7 @@ export function Workbench() {
             <div className={`shrink-0 pt-4 [@media(max-width:680px)]:pt-1.5 ${projectContentPadding}`}>
               <Tabs.List aria-label="项目视图" className={`flex items-center gap-1 ${projectContentWidth}`}>
                 {([["conversations", "对话"], ["skills", "Skills"]] as const).map(([value, label]) => (
-                  <Tabs.Tab key={value} value={value} className="inline-flex h-9 shrink-0 items-center justify-center rounded-full px-3.5 text-sm text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-active:bg-muted data-active:font-semibold data-active:text-foreground">
+                  <Tabs.Tab key={value} value={value} className="inline-flex h-9 shrink-0 items-center justify-center rounded-full px-3.5 text-sm text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-active:bg-muted data-active:font-semibold data-active:text-foreground not-data-active:hover:bg-[#f9f9f9] dark:not-data-active:hover:bg-foreground/5">
                     {label}
                   </Tabs.Tab>
                 ))}
