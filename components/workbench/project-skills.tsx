@@ -163,7 +163,7 @@ export function ProjectSkills({ projectId, onChange }: {
                 {skills.map(skill => (
                   <li key={skill.name} className="@container relative flex h-44 min-w-0 flex-col gap-2 rounded-xl border bg-card p-3 text-card-foreground transition-colors hover:bg-muted/65 has-[button[data-slot=dialog-trigger]:hover]:border-foreground/25 sm:p-4 dark:hover:bg-black/15">
                     <DialogTrigger payload={skill} aria-label={`查看 ${skill.name} 详情`}
-                      className="absolute inset-0 cursor-pointer rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+                      className="absolute inset-0 cursor-default rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring" />
                     <div className="flex min-w-0 shrink-0 items-center gap-2.5">
                       <span className="shrink-0 rounded-lg bg-muted p-2 @max-[10rem]:hidden"><Layers className="size-4 text-muted-foreground" /></span>
                       <h3 className="truncate text-sm font-semibold" title={skill.name}>{skill.name}</h3>
@@ -173,7 +173,7 @@ export function ProjectSkills({ projectId, onChange }: {
                       <span className="flex items-center gap-1.5"><FileText className="size-3.5 shrink-0 @max-[10rem]:hidden" />{skill.fileCount} 个文件</span>
                       <span className="flex shrink-0 items-center gap-3">
                         <span className="@max-[10rem]:sr-only">{skill.enabled ? "已启用" : "已停用"}</span>
-                        <Switch className="cursor-pointer" aria-label={`启用 ${skill.name}`} checked={skill.enabled} disabled={Boolean(pending)}
+                        <Switch className="cursor-default" aria-label={`启用 ${skill.name}`} checked={skill.enabled} disabled={Boolean(pending)}
                           onCheckedChange={enabled => changeSkill(skill, enabled)} />
                       </span>
                     </div>

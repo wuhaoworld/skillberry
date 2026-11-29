@@ -2,8 +2,9 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { code } from "@streamdown/code";
+import { cn } from "cn";
 import { ChevronRight, Ellipsis, FileCode2, FileText, Folder, Layers, Trash2, X } from "lucide-react";
-import { Streamdown, type PluginConfig } from "streamdown";
+import { Streamdown, type Components, type PluginConfig } from "streamdown";
 import { Button } from "@/components/ui/button";
 import { DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -11,6 +12,16 @@ import type { InstalledSkill, SkillDetail, SkillFilePreview, SkillMetadataField 
 
 const manifestPath = "SKILL.md";
 const markdownPlugins: PluginConfig = { code };
+const markdownComponents: Components = {
+  table: ({ children, className }) => (
+    <table className={cn(
+      "w-full table-fixed border-collapse border border-border wrap-anywhere [&_td]:px-2 [&_th]:px-2 [&_th]:whitespace-normal",
+      className,
+    )}>
+      {children}
+    </table>
+  ),
+};
 const highlightableLanguages = new Set<string>(code.getSupportedLanguages());
 const codeLanguageOverrides = new Map([
   ["h", "c"],
@@ -28,7 +39,7 @@ const codeFileClassName = [
   "[&_pre_code>span]:relative [&_pre_code>span]:ps-10",
   "[&_pre_code>span]:before:absolute [&_pre_code>span]:before:inset-s-0 [&_pre_code>span]:before:top-0",
 ].join(" ");
-const fileTreeRowClassName = "flex h-8 w-full cursor-pointer items-center gap-2 rounded-lg ps-7 pe-3 text-left hover:bg-muted";
+const fileTreeRowClassName = "flex h-8 w-full cursor-default items-center gap-2 rounded-lg ps-7 pe-3 text-left hover:bg-muted";
 const labels = new Map([
   ["name", "名称"],
   ["description", "描述"],
@@ -165,7 +176,7 @@ function FilePreview({ path, file }: { path: string; file: SkillFilePreview }) {
       {!file.content ? (
         <p className="text-sm text-muted-foreground">这个文件为空。</p>
       ) : markdown !== undefined ? (
-        <Streamdown mode="static" skipHtml controls={false} plugins={markdownPlugins}
+        <Streamdown mode="static" skipHtml controls={false} plugins={markdownPlugins} components={markdownComponents}
           codeBlockMaxHeight={isMarkdown ? undefined : 0}
           className={`min-w-0 space-y-4 text-sm/7 wrap-anywhere sm:text-base/7 ${isMarkdown ? "" : codeFileClassName}`}>
           {markdown}
