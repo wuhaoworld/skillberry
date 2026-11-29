@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { code } from "@streamdown/code";
-import { ChevronRight, FileCode2, FileText, Folder, Layers, X } from "lucide-react";
+import { ChevronRight, Ellipsis, FileCode2, FileText, Folder, Layers, Trash2, X } from "lucide-react";
 import { Streamdown, type PluginConfig } from "streamdown";
 import { Button } from "@/components/ui/button";
 import { DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import type { InstalledSkill, SkillDetail, SkillFilePreview, SkillMetadataField } from "@/lib/workbench";
 
 const manifestPath = "SKILL.md";
@@ -27,7 +28,7 @@ const codeFileClassName = [
   "[&_pre_code>span]:relative [&_pre_code>span]:ps-10",
   "[&_pre_code>span]:before:absolute [&_pre_code>span]:before:inset-s-0 [&_pre_code>span]:before:top-0",
 ].join(" ");
-const fileTreeRowClassName = "flex w-full cursor-pointer items-center gap-2 rounded-lg py-2 ps-7 pe-3 text-left hover:bg-muted";
+const fileTreeRowClassName = "flex h-8 w-full cursor-pointer items-center gap-2 rounded-lg ps-7 pe-3 text-left hover:bg-muted";
 const labels = new Map([
   ["name", "名称"],
   ["description", "描述"],
@@ -219,7 +220,13 @@ function SkillDetailBody({ url }: { url: string }) {
   );
 }
 
-export function SkillDetailDialog({ url, skill }: { url: string; skill: InstalledSkill }) {
+export function SkillDetailDialog({ url, skill, deleteDisabled, onRequestDelete, children }: {
+  url: string;
+  skill: InstalledSkill;
+  deleteDisabled: boolean;
+  onRequestDelete: () => void;
+  children: ReactNode;
+}) {
   const { name, versionId } = skill;
   const query = new URLSearchParams({ name, versionId });
 
@@ -231,11 +238,24 @@ export function SkillDetailDialog({ url, skill }: { url: string; skill: Installe
           <Layers className="size-4 text-muted-foreground" aria-hidden="true" />
         </span>
         <DialogTitle className="min-w-0 truncate text-base/5 font-semibold sm:text-lg/6" title={name}>{name}</DialogTitle>
-        <DialogClose render={<Button className="ml-auto shrink-0" variant="ghost" size="icon-sm" aria-label="关闭 Skill 详情" />}>
-          <X className="size-4" />
-        </DialogClose>
+        <div className="ms-auto flex shrink-0 items-center gap-1">
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button className="cursor-pointer" variant="ghost" size="icon-sm" aria-label="更多 Skill 操作" />}>
+              <Ellipsis className="size-4" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" aria-label="Skill 操作">
+              <DropdownMenuItem variant="destructive" className="cursor-pointer" disabled={deleteDisabled} onClick={onRequestDelete}>
+                <Trash2 />删除 Skill
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <DialogClose render={<Button className="cursor-pointer" variant="ghost" size="icon-sm" aria-label="关闭 Skill 详情" />}>
+            <X className="size-4" />
+          </DialogClose>
+        </div>
       </header>
       <SkillDetailBody url={`${url}?${query}`} />
+      {children}
     </DialogContent>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { FileText, Layers, Trash2, Upload } from "lucide-react";
+import { FileText, Layers, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
@@ -28,6 +28,7 @@ export function ProjectSkills({ projectId, onChange }: {
   const input = useRef<HTMLInputElement>(null);
   const [skills, setSkills] = useState<InstalledSkill[]>();
   const [preview, setPreview] = useState<UploadPreview>();
+  const [detailOpen, setDetailOpen] = useState(false);
   const [remove, setRemove] = useState<InstalledSkill>();
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
@@ -77,6 +78,7 @@ export function ProjectSkills({ projectId, onChange }: {
         await onChange();
         setPreview(undefined);
         setRemove(undefined);
+        if (action === "delete") setDetailOpen(false);
         setError("这个 Skill 已更改，请重新操作。");
         return;
       }
@@ -89,6 +91,7 @@ export function ProjectSkills({ projectId, onChange }: {
       setAnnouncement(action === "delete" ? `已删除 ${name}` : skill?.enabled ? `已启用 ${name}` : `已停用 ${name}`);
       setPreview(undefined);
       setRemove(undefined);
+      if (action === "delete") setDetailOpen(false);
       await onChange();
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "操作失败，请稍后重试。";
@@ -153,7 +156,7 @@ export function ProjectSkills({ projectId, onChange }: {
         </div>
       )}
       {!!skills?.length && (
-        <Dialog<InstalledSkill>>
+        <Dialog<InstalledSkill> open={detailOpen} onOpenChange={setDetailOpen}>
           {({ payload }) => (
             <>
               <ul className="grid grid-cols-2 gap-3 sm:gap-4">
@@ -161,28 +164,42 @@ export function ProjectSkills({ projectId, onChange }: {
                   <li key={skill.name} className="@container relative flex h-44 min-w-0 flex-col gap-2 rounded-xl border bg-card p-3 text-card-foreground transition-colors hover:bg-muted/65 has-[button[data-slot=dialog-trigger]:hover]:border-foreground/25 sm:p-4 dark:hover:bg-black/15">
                     <DialogTrigger payload={skill} aria-label={`查看 ${skill.name} 详情`}
                       className="absolute inset-0 cursor-pointer rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring" />
-                    <div className="flex min-w-0 shrink-0 items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span className="shrink-0 rounded-lg bg-muted p-2 @max-[10rem]:hidden"><Layers className="size-4 text-muted-foreground" /></span>
-                        <h3 className="truncate text-sm font-semibold" title={skill.name}>{skill.name}</h3>
-                      </div>
-                      <Button type="button" variant="ghost" size="icon-sm" className="relative shrink-0 text-muted-foreground hover:text-destructive"
-                        aria-label={`删除 ${skill.name}`} disabled={Boolean(pending)}
-                        onClick={() => { setDialogError(""); setRemove(skill); }}><Trash2 className="size-4" /></Button>
+                    <div className="flex min-w-0 shrink-0 items-center gap-2.5">
+                      <span className="shrink-0 rounded-lg bg-muted p-2 @max-[10rem]:hidden"><Layers className="size-4 text-muted-foreground" /></span>
+                      <h3 className="truncate text-sm font-semibold" title={skill.name}>{skill.name}</h3>
                     </div>
                     <p className="line-clamp-3 text-sm/5 text-muted-foreground wrap-anywhere" title={skill.description}>{skill.description}</p>
                     <div className="mt-auto flex shrink-0 items-center justify-between gap-2 border-t pt-2 text-xs text-muted-foreground">
                       <span className="flex items-center gap-1.5"><FileText className="size-3.5 shrink-0 @max-[10rem]:hidden" />{skill.fileCount} 个文件</span>
                       <span className="flex shrink-0 items-center gap-3">
                         <span className="@max-[10rem]:sr-only">{skill.enabled ? "已启用" : "已停用"}</span>
-                        <Switch className="relative" aria-label={`启用 ${skill.name}`} checked={skill.enabled} disabled={Boolean(pending)}
+                        <Switch className="cursor-pointer" aria-label={`启用 ${skill.name}`} checked={skill.enabled} disabled={Boolean(pending)}
                           onCheckedChange={enabled => changeSkill(skill, enabled)} />
                       </span>
                     </div>
                   </li>
                 ))}
               </ul>
-              {payload && <SkillDetailDialog key={payload.versionId} url={url} skill={payload} />}
+              {payload && (
+                <SkillDetailDialog key={payload.versionId} url={url} skill={payload} deleteDisabled={Boolean(pending)}
+                  onRequestDelete={() => { setDialogError(""); setRemove(payload); }}>
+                  <Dialog open={Boolean(remove)} onOpenChange={open => { if (!open && !pending) setRemove(undefined); }}>
+                    <DialogContent showCloseButton={!pending}>
+                      <DialogHeader>
+                        <DialogTitle>删除 Skill</DialogTitle>
+                        <DialogDescription>删除「{remove?.name}」后，后续对话将无法再调用它。你可以重新上传 ZIP 安装。</DialogDescription>
+                      </DialogHeader>
+                      {dialogError && remove && <p role="alert" className="text-sm text-destructive">{dialogError}</p>}
+                      <DialogFooter>
+                        <Button variant="outline" disabled={Boolean(pending)} onClick={() => setRemove(undefined)}>取消</Button>
+                        <Button variant="destructive" disabled={Boolean(pending) || !remove} onClick={() => remove && changeSkill(remove)}>
+                          {pending === "delete" ? "正在删除…" : "删除"}
+                        </Button>
+                      </DialogFooter>
+                    </DialogContent>
+                  </Dialog>
+                </SkillDetailDialog>
+              )}
             </>
           )}
         </Dialog>
@@ -210,21 +227,6 @@ export function ProjectSkills({ projectId, onChange }: {
               headers: { "Content-Type": "application/zip", "X-Skill-Version": preview.currentVersionId ?? "new" },
               body: preview.archive,
             })}>{pending === "install" ? "正在安装…" : preview?.currentVersionId ? "更新并启用" : "安装并启用"}</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-      <Dialog open={Boolean(remove)} onOpenChange={open => { if (!open && !pending) setRemove(undefined); }}>
-        <DialogContent showCloseButton={!pending}>
-          <DialogHeader>
-            <DialogTitle>删除 Skill</DialogTitle>
-            <DialogDescription>删除「{remove?.name}」后，后续对话将无法再调用它。你可以重新上传 ZIP 安装。</DialogDescription>
-          </DialogHeader>
-          {dialogError && remove && <p role="alert" className="text-sm text-destructive">{dialogError}</p>}
-          <DialogFooter>
-            <Button variant="outline" disabled={Boolean(pending)} onClick={() => setRemove(undefined)}>取消</Button>
-            <Button variant="destructive" disabled={Boolean(pending) || !remove} onClick={() => remove && changeSkill(remove)}>
-              {pending === "delete" ? "正在删除…" : "删除"}
-            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
