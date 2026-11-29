@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { Tabs } from "@base-ui/react/tabs";
-import Image from "next/image";
 import { ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, Menu, Plus, SquarePen, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -210,8 +209,7 @@ export function Workbench() {
         className="relative flex min-h-0 flex-col border-e border-sidebar-border bg-sidebar px-4 py-5.5 text-sidebar-foreground [@media(max-width:680px)]:invisible [@media(max-width:680px)]:fixed [@media(max-width:680px)]:inset-y-0 [@media(max-width:680px)]:left-0 [@media(max-width:680px)]:z-20 [@media(max-width:680px)]:w-[min(280px,85vw)] [@media(max-width:680px)]:-translate-x-full [@media(max-width:680px)]:data-open:visible [@media(max-width:680px)]:data-open:translate-x-0"
         id="workbench-sidebar" data-open={mobileMenu ? "" : undefined} aria-label="项目和任务"
       >
-        <div className="mx-1.5 mb-7 flex items-center gap-2.5 text-xl/[1.5] font-[650] tracking-[-0.045em]">
-          <Image src="/skillberry.svg" width={34} height={34} alt="" />
+        <div className="mx-1.5 mb-3 flex items-center text-base/6 font-[650] tracking-tight">
           <span>Skillberry</span>
           <Button className="ml-auto hidden [@media(max-width:680px)]:inline-flex" variant="ghost" size="icon" aria-label="关闭侧栏" onClick={() => setMobileMenu(false)}><X /></Button>
         </div>

@@ -8,6 +8,7 @@ import { DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import type { InstalledSkill, SkillDetail, SkillFilePreview, SkillMetadataField } from "@/lib/workbench";
 
 const manifestPath = "SKILL.md";
+const fileTreeRowClassName = "flex w-full cursor-pointer items-center gap-2 rounded-lg py-2 ps-7 pe-3 text-left hover:bg-muted";
 const labels = new Map([
   ["name", "名称"],
   ["description", "描述"],
@@ -46,12 +47,12 @@ function Files({ tree, selected, onSelect }: {
   const entries = [...tree.folders].map(([name, folder]) => (
     <li key={name}>
       <details open className="[&[open]>summary>svg:first-child]:rotate-90">
-        <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2 hover:bg-muted [&::-webkit-details-marker]:hidden">
-          <ChevronRight className="size-4 shrink-0 transition-transform" />
-          <Folder className="size-4 shrink-0" />
+        <summary className={`${fileTreeRowClassName} relative list-none [&::-webkit-details-marker]:hidden`}>
+          <ChevronRight className="absolute inset-s-2 size-3.5 transition-transform motion-reduce:transition-none" aria-hidden="true" />
+          <Folder className="size-4 shrink-0" aria-hidden="true" />
           <span className="truncate" title={name}>{name}</span>
         </summary>
-        <div className="pl-4">
+        <div className="ps-4">
           <Files tree={folder} selected={selected} onSelect={onSelect} />
         </div>
       </details>
@@ -64,9 +65,9 @@ function Files({ tree, selected, onSelect }: {
     return (
       <li key={path}>
         <button type="button" aria-current={selected === path ? "true" : undefined}
-          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-muted aria-current:bg-muted aria-current:font-medium"
+          className={`${fileTreeRowClassName} aria-current:bg-muted aria-current:font-medium`}
           onClick={() => onSelect(path)} title={path}>
-          <Icon className="size-4 shrink-0" />
+          <Icon className="size-4 shrink-0" aria-hidden="true" />
           <span className="truncate">{name}</span>
         </button>
       </li>
@@ -186,11 +187,11 @@ export function SkillDetailDialog({ url, skill }: { url: string; skill: Installe
   return (
     <DialogContent showCloseButton={false}
       className="flex h-[calc(100dvh-1rem)] max-w-[calc(100%-1rem)] flex-col gap-5 overflow-hidden rounded-2xl p-4 shadow-xl sm:h-[min(52rem,calc(100dvh-3rem))] sm:max-w-[min(72rem,calc(100%-3rem))] sm:gap-7 sm:rounded-3xl sm:p-7">
-      <header className="flex shrink-0 items-center gap-3 sm:gap-4">
-        <span className="grid size-10 shrink-0 place-items-center rounded-xl border bg-muted/30 sm:size-12">
-          <Layers className="size-5 text-muted-foreground" aria-hidden="true" />
+      <header className="flex shrink-0 items-center gap-2.5 sm:gap-3">
+        <span className="grid size-8 shrink-0 place-items-center rounded-lg border bg-muted/30 sm:size-9">
+          <Layers className="size-4 text-muted-foreground" aria-hidden="true" />
         </span>
-        <DialogTitle className="min-w-0 truncate text-xl font-semibold sm:text-2xl" title={name}>{name}</DialogTitle>
+        <DialogTitle className="min-w-0 truncate text-base/6 font-semibold sm:text-lg/7" title={name}>{name}</DialogTitle>
         <DialogClose render={<Button className="ml-auto shrink-0" variant="ghost" size="icon-sm" aria-label="关闭 Skill 详情" />}>
           <X className="size-4" />
         </DialogClose>
