@@ -15,7 +15,8 @@ const markdownPlugins: PluginConfig = { code };
 const markdownComponents: Components = {
   table: ({ children, className }) => (
     <table className={cn(
-      "w-full table-fixed border-collapse border border-border wrap-anywhere [&_td]:px-2 [&_th]:px-2 [&_th]:whitespace-normal",
+      "w-full table-fixed border-separate border-spacing-0 overflow-clip rounded-lg border border-border wrap-anywhere",
+      "[&_td]:border-border [&_td]:px-2 [&_th]:px-2 [&_th]:whitespace-normal [&_tbody_tr:not(:last-child)>td]:border-b",
       className,
     )}>
       {children}
