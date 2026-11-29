@@ -140,6 +140,10 @@ export async function POST(request: Request) {
   const stream = createUIMessageStream({
     onError: () => genericError,
     execute: async ({ writer }) => {
+      function writeStage(data: string) {
+        writer.write({ type: "data-stage", data, transient: true });
+      }
+
       let status: Exclude<RunStatus, "running"> = "failed";
       let error: string | null = null;
       let workspaceLost = false;
@@ -153,7 +157,7 @@ export async function POST(request: Request) {
       let needsRecovery = false;
 
       try {
-        writer.write({ type: "data-stage", data: "正在准备工作区" });
+        writeStage("正在准备工作区");
         const sandbox = await settleAfterAbort(
           openProject(input.projectId, signal, () => !leaseLost.signal.aborted && ownsRun(input.id, attemptId)), signal,
         );
@@ -176,7 +180,7 @@ export async function POST(request: Request) {
           signal.removeEventListener("abort", cancelStartup);
         }
         signal.throwIfAborted();
-        writer.write({ type: "data-stage", data: "Agent 正在执行" });
+        writeStage("Agent 正在执行");
         turnStarted = true;
         const result = await settleAfterAbort(
           agent.stream({
@@ -268,14 +272,14 @@ export async function POST(request: Request) {
           const recoveryError = error && (timeout.aborted || !session) ? error : contextError;
           deferRunRecovery(input.id, attemptId, recoveryError, response);
           after(() => recoverRuns(input.projectId));
-          writer.write({ type: "data-stage", data: "正在恢复项目工作区" });
+          writeStage("正在恢复项目工作区");
           return;
         }
 
         const finished = endRun({ id: input.id, attemptId, status, error, resume, response, contextLost, workspaceLost });
         if (!finished) {
           after(() => recoverRuns(input.projectId));
-          writer.write({ type: "data-stage", data: "正在恢复项目工作区" });
+          writeStage("正在恢复项目工作区");
           return;
         }
         if (workspaceOpened) {
@@ -287,7 +291,7 @@ export async function POST(request: Request) {
             }
           });
         }
-        writer.write({ type: "data-stage", data: finished === "stopped" ? "已停止" : error || "已完成" });
+        writeStage(finished === "stopped" ? "已停止" : error || "已完成");
       }
     },
   });

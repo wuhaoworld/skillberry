@@ -304,6 +304,9 @@ export function Conversation(props: Props) {
     : props.loaded && !modelOptions.length ? "模型尚未配置，请设置服务端模型凭证。"
     : selectedModel && !modelName ? "该模型当前不可用，请重新选择。"
     : error?.message || task?.error || "");
+  const runStatus = running ? (task?.recovering ? "正在恢复项目工作区" : stopping ? "正在停止"
+    : sending ? stage || "正在准备工作区" : "Agent 正在执行")
+    : task?.status === "stopped" || task?.status === "failed" ? labels[task.status] : null;
 
   return (
     <section ref={section} className="relative isolate flex min-h-0 flex-1 flex-col" aria-label={isChat ? "任务对话" : "新建对话"}>
@@ -327,20 +330,17 @@ export function Conversation(props: Props) {
                   </div>
                 )}
                 {messages.map((message, index) => (
-                  <MessageScrollerItem key={message.id} messageId={message.id}>
-                    <ChatMessage message={message} running={running && index === messages.length - 1} />
-                  </MessageScrollerItem>
+                  <ChatMessage key={message.id} message={message} running={running && index === messages.length - 1} />
                 ))}
-                {(running || task?.status === "stopped" || task?.status === "failed") && (
-                  <div className="flex items-center gap-2 text-[13px] text-muted-foreground" role="status">
-                    {running && <LoaderCircle className="size-3.5 motion-safe:animate-spin" />}
-                    {running ? (task?.recovering ? "正在恢复项目工作区" : stopping ? "正在停止"
-                      : sending ? stage || "正在准备工作区" : "Agent 正在执行")
-                      : task && labels[task.status]}
-                  </div>
-                )}
-                {/* Keep the scroller following the bottom when the composer grows. */}
-                <div aria-hidden="true" className="h-[calc(var(--composer-height,139px)+0.5rem)] shrink-0" />
+                {/* Use the gap above the composer for status so it does not change the scroll height. */}
+                <div className="relative h-[calc(var(--composer-height,139px)+0.5rem)] shrink-0">
+                  {runStatus && (
+                    <div className="absolute inset-x-0 -top-4 flex items-center gap-2 text-[13px]/5 text-muted-foreground" role="status">
+                      {running && <LoaderCircle className="size-3.5 shrink-0 motion-safe:animate-spin" />}
+                      <span className="truncate" title={runStatus}>{runStatus}</span>
+                    </div>
+                  )}
+                </div>
               </MessageScrollerContent>
             </MessageScrollerViewport>
             <MessageScrollerButton aria-label="滚动到最新消息" className="data-[direction=end]:bottom-[calc(var(--composer-height,139px)+0.75rem)]" />
@@ -461,62 +461,69 @@ function ChatMessage({ message, running }: { message: UIMessage; running: boolea
   const user = message.role === "user";
   const assistant = message.role === "assistant";
   const files = message.parts.filter(part => part.type === "file");
+  const parts = message.parts.map((part, index) => {
+    if (part.type === "text") {
+      if (!part.text.trim()) return null;
+      return (
+        <Bubble key={index} align={user ? "end" : "start"} variant={user ? "tinted" : "ghost"} className={user ? "max-w-[min(90%,620px)]" : undefined}>
+          <BubbleContent className={cn("text-[15px]/[1.7] wrap-anywhere", !assistant && "whitespace-pre-wrap")}>
+            {assistant ? (
+              <Streamdown isAnimating={running && part.state === "streaming"}>
+                {part.text}
+              </Streamdown>
+            ) : part.text}
+          </BubbleContent>
+        </Bubble>
+      );
+    }
+    if (part.type === "data-skill-used" && typeof part.data === "string") {
+      return (
+        <Trace key={index}>
+          <TraceLine><TraceIcon><Layers /></TraceIcon><TraceTitle>已使用 {part.data}</TraceTitle></TraceLine>
+        </Trace>
+      );
+    }
+    if (!isToolUIPart(part)) return null;
+    const toolName = getToolName(part);
+    const writing = toolName === "writeProjectFile";
+    const readingSkill = toolName === "readSkillFile";
+    const finished = part.state === "output-available";
+    const failed = part.state === "output-error";
+    if (toolName === "Skill" && finished) return null;
+    const input = part.input;
+    const skillPath = readingSkill && input && typeof input === "object" &&
+      "name" in input && typeof input.name === "string" && "path" in input && typeof input.path === "string"
+      ? `${input.name}/${input.path}` : null;
+    const description = failed ? "操作未完成" : finished ? "操作完成" : running ? "执行中" : "已中断";
+    return (
+      <Trace key={part.toolCallId}>
+        <TraceLine status={failed ? "error" : finished ? undefined : running ? "running" : "pending"}>
+          <TraceIcon>{writing ? <FilePenLine /> : <FileText />}</TraceIcon>
+          <TraceTitle className={skillPath ? "wrap-anywhere whitespace-normal" : undefined}>
+            {writing ? "写入项目文件" : toolName === "readProjectFile" ? "读取项目文件" :
+              readingSkill ? "读取 Skill" : toolName === "Skill" ? "加载 Skill" : "项目操作"}
+            {skillPath && <> · <code>{skillPath}</code></>}
+          </TraceTitle>
+          {(!readingSkill || failed || (!finished && !running)) && <TraceDescription>{description}</TraceDescription>}
+        </TraceLine>
+      </Trace>
+    );
+  });
+
+  if (!files.length && !parts.some(Boolean)) return null;
+
   return (
-    <Message align={user ? "end" : "start"}>
-      <MessageContent>
-        {files.length > 0 && (
-          <AttachmentGroup className="max-w-full" aria-label="消息附件">
-            {files.map((file, index) => <ChatAttachmentCard key={index} file={file} />)}
-          </AttachmentGroup>
-        )}
-        {message.parts.map((part, index) => {
-          if (part.type === "text") {
-            return (
-              <Bubble key={index} align={user ? "end" : "start"} variant={user ? "tinted" : "ghost"} className={user ? "max-w-[min(90%,620px)]" : undefined}>
-                <BubbleContent className={cn("text-[15px]/[1.7] wrap-anywhere", !assistant && "whitespace-pre-wrap")}>
-                  {assistant ? (
-                    <Streamdown isAnimating={running && part.state === "streaming"}>
-                      {part.text}
-                    </Streamdown>
-                  ) : part.text}
-                </BubbleContent>
-              </Bubble>
-            );
-          }
-          if (part.type === "data-skill-used" && typeof part.data === "string") {
-            return (
-              <Trace key={index}>
-                <TraceLine><TraceIcon><Layers /></TraceIcon><TraceTitle>已使用 {part.data}</TraceTitle></TraceLine>
-              </Trace>
-            );
-          }
-          if (!isToolUIPart(part)) return null;
-          const toolName = getToolName(part);
-          const writing = toolName === "writeProjectFile";
-          const readingSkill = toolName === "readSkillFile";
-          const finished = part.state === "output-available";
-          const failed = part.state === "output-error";
-          if (toolName === "Skill" && finished) return null;
-          const input = part.input;
-          const skillPath = readingSkill && input && typeof input === "object" &&
-            "name" in input && typeof input.name === "string" && "path" in input && typeof input.path === "string"
-            ? `${input.name}/${input.path}` : null;
-          const description = failed ? "操作未完成" : finished ? "操作完成" : running ? "执行中" : "已中断";
-          return (
-            <Trace key={part.toolCallId}>
-              <TraceLine status={failed ? "error" : finished ? undefined : running ? "running" : "pending"}>
-                <TraceIcon>{writing ? <FilePenLine /> : <FileText />}</TraceIcon>
-                <TraceTitle className={skillPath ? "wrap-anywhere whitespace-normal" : undefined}>
-                  {writing ? "写入项目文件" : toolName === "readProjectFile" ? "读取项目文件" :
-                    readingSkill ? "读取 Skill" : toolName === "Skill" ? "加载 Skill" : "项目操作"}
-                  {skillPath && <> · <code>{skillPath}</code></>}
-                </TraceTitle>
-                {(!readingSkill || failed || (!finished && !running)) && <TraceDescription>{description}</TraceDescription>}
-              </TraceLine>
-            </Trace>
-          );
-        })}
-      </MessageContent>
-    </Message>
+    <MessageScrollerItem messageId={message.id}>
+      <Message align={user ? "end" : "start"}>
+        <MessageContent>
+          {files.length > 0 && (
+            <AttachmentGroup className="max-w-full" aria-label="消息附件">
+              {files.map((file, index) => <ChatAttachmentCard key={index} file={file} />)}
+            </AttachmentGroup>
+          )}
+          {parts}
+        </MessageContent>
+      </Message>
+    </MessageScrollerItem>
   );
 }
