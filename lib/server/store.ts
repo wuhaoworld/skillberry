@@ -4,13 +4,15 @@ import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { UIMessage } from "ai";
 import type { HarnessAgentResumeSessionState } from "@ai-sdk/harness/agent";
-import type { InstalledSkill, Project, RunStatus, Task, TaskDetail } from "@/lib/workbench";
+import type { InstalledSkill, Project, RunStatus, Task, TaskHistory } from "@/lib/workbench";
 import type { SkillBundle } from "./skill-package";
 
 const directory = resolve(/* turbopackIgnore: true */ process.env.SKILLBERRY_DATA_DIR || ".skillberry");
 const leaseDuration = 90_000;
+const recoveryLeaseDuration = 15_000;
 export const retryableStartupError = "无法启动项目工作区，请重试本轮。";
-const interrupted = "上次执行中断。可以查看已保存的输出，再发送一条消息。";
+const interrupted = "上次执行中断，原对话上下文无法恢复。请在此项目中新建对话。";
+const lostContext = "原对话上下文已无法恢复。请在此项目中新建对话。";
 
 function openStore() {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -52,6 +54,19 @@ function openStore() {
     );
     CREATE INDEX IF NOT EXISTS run_skill_versions ON run_skills(versionId);
   `);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const columns = new Set(db.prepare("PRAGMA table_info(runs)").all().map(column => column.name));
+    if (!columns.has("attemptId")) db.exec("ALTER TABLE runs ADD COLUMN attemptId TEXT");
+    if (!columns.has("sandboxSessionId")) db.exec("ALTER TABLE runs ADD COLUMN sandboxSessionId TEXT");
+    if (!columns.has("recovering")) db.exec("ALTER TABLE runs ADD COLUMN recovering INTEGER NOT NULL DEFAULT 0");
+    if (!columns.has("responseRevision")) db.exec("ALTER TABLE runs ADD COLUMN responseRevision INTEGER NOT NULL DEFAULT 0");
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    db.close();
+    throw error;
+  }
   return db;
 }
 
@@ -73,11 +88,6 @@ function transaction<T>(operation: () => T): T {
   }
 }
 
-function expireRuns() {
-  db().prepare(`UPDATE runs SET status = 'failed', error = ? WHERE status = 'running' AND lease < ?`)
-    .run(interrupted, Date.now());
-}
-
 export function getProjects() {
   db().prepare("UPDATE projects SET status = 'failed' WHERE status = 'preparing' AND lease < ?").run(Date.now());
   type ProjectRow = Omit<Project, "enabledSkills"> & { enabledSkills: string };
@@ -95,7 +105,12 @@ export function projectExists(projectId: string) {
 }
 
 export function projectIsReady(projectId: string) {
-  return Boolean(db().prepare("SELECT 1 FROM projects WHERE id = ? AND status = 'ready'").get(projectId));
+  return Boolean(db().prepare(`
+    SELECT 1 FROM projects p WHERE p.id = ? AND p.status = 'ready'
+    AND NOT EXISTS (
+      SELECT 1 FROM runs r WHERE r.projectId = p.id AND r.status = 'running' AND (r.recovering = 1 OR r.lease <= ?)
+    )
+  `).get(projectId, Date.now()));
 }
 
 const skillsQuery = `
@@ -194,41 +209,56 @@ export function endProject(id: string, lease: number, status: Project["status"])
 }
 
 const taskQuery = `
-  SELECT t.id, t.projectId, t.title, t.updatedAt, r.id AS runId, r.model, r.status, r.error, r.stopping, t.contextLost
+  SELECT t.id, t.projectId, t.title, t.updatedAt, r.id AS runId, r.model, r.status, r.error, r.stopping, t.contextLost,
+    r.status = 'running' AND (r.recovering = 1 OR r.lease <= ?) AS recovering
   FROM tasks t JOIN runs r ON r.rowid = (SELECT max(rowid) FROM runs WHERE taskId = t.id)
 `;
 
 function taskSummary(row: unknown): Task {
   const value = row as Task;
   return { ...value, stopping: Boolean(value.stopping), contextLost: Boolean(value.contextLost),
+    recovering: Boolean(value.recovering),
     retryable: value.status === "failed" && value.error === retryableStartupError };
 }
 
 export function getTasks() {
-  expireRuns();
-  return db().prepare(taskQuery + " ORDER BY t.updatedAt DESC").all().map(taskSummary);
+  return db().prepare(taskQuery + " ORDER BY t.updatedAt DESC").all(Date.now()).map(taskSummary);
 }
 
-export function getTask(id: string): TaskDetail | undefined {
-  expireRuns();
-  const row = db().prepare(taskQuery + " WHERE t.id = ?").get(id);
-  if (!row) return;
-  const messages = db().prepare("SELECT id, prompt, response FROM runs WHERE taskId = ? ORDER BY rowid")
-    .all(id).flatMap((run): UIMessage[] => {
-      const user: UIMessage = { id: String(run.id), role: "user", parts: [{ type: "text", text: String(run.prompt) }] };
-      return run.response ? [user, JSON.parse(String(run.response)) as UIMessage] : [user];
-    });
-  return { ...taskSummary(row), messages };
+const historyPageSize = 20;
+
+export function getTaskHistory(id: string, { before, since, revision }: {
+  before?: number;
+  since?: number;
+  revision?: number;
+} = {}): TaskHistory | undefined {
+  const summary = db().prepare(taskQuery + " WHERE t.id = ?").get(Date.now(), id);
+  if (!summary) return;
+  const select = "SELECT rowid AS cursor, id, prompt, response, responseRevision AS revision FROM runs WHERE taskId = ?";
+  const rows = since !== undefined
+    ? db().prepare(select + " AND rowid >= ? AND (rowid > ? OR responseRevision <> ?) ORDER BY rowid LIMIT ?")
+      .all(id, since, since, revision ?? -1, historyPageSize + 1)
+    : before !== undefined
+      ? db().prepare(select + " AND rowid < ? ORDER BY rowid DESC LIMIT ?").all(id, before, historyPageSize + 1)
+      : db().prepare(select + " ORDER BY rowid DESC LIMIT ?").all(id, historyPageSize + 1);
+  const hasMore = rows.length > historyPageSize;
+  const page = rows.slice(0, historyPageSize);
+  if (since === undefined) page.reverse();
+  const runs = page.map(run => {
+    const user: UIMessage = { id: String(run.id), role: "user", parts: [{ type: "text", text: String(run.prompt) }] };
+    const messages = run.response ? [user, JSON.parse(String(run.response)) as UIMessage] : [user];
+    return { cursor: Number(run.cursor), revision: Number(run.revision), messages };
+  });
+  return { task: taskSummary(summary), runs, hasMore };
 }
 
 export function beginRun(input: { id: string; taskId: string; projectId: string; model: string; text: string; retry?: boolean }) {
   return transaction(() => {
-    expireRuns();
     const project = db().prepare("SELECT status FROM projects WHERE id = ?").get(input.projectId);
     if (project?.status !== "ready") return { error: "请选择一个已就绪的项目。" };
     const task = db().prepare("SELECT projectId, resume, contextLost FROM tasks WHERE id = ?").get(input.taskId);
     if (task && task.projectId !== input.projectId) return { error: "任务不属于这个项目。" };
-    if (task?.contextLost) return { error: "原对话上下文已无法恢复。请在此项目中新建对话。" };
+    if (task?.contextLost) return { error: lostContext };
     const priorRun = db().prepare(`
       SELECT id, taskId, projectId, model, status, error, prompt FROM runs WHERE id = ?
     `).get(input.id);
@@ -242,11 +272,15 @@ export function beginRun(input: { id: string; taskId: string; projectId: string;
     } else if (priorRun) {
       return { error: "这条消息已提交，请查看任务记录。" };
     }
-    if (db().prepare("SELECT 1 FROM runs WHERE projectId = ? AND status = 'running'").get(input.projectId)) {
-      return { error: "这个项目正在执行另一轮任务，请等它结束。" };
+    const active = db().prepare("SELECT lease, recovering FROM runs WHERE projectId = ? AND status = 'running'").get(input.projectId);
+    if (active) {
+      return active.recovering || Number(active.lease) <= Date.now()
+        ? { error: "正在恢复项目工作区，请稍后重试。" }
+        : { error: "这个项目正在执行另一轮任务，请等它结束。" };
     }
 
     const now = Date.now();
+    const attemptId = randomUUID();
     const text = input.text.replace(/\s+/g, " ");
     const characters = Array.from(text);
     const title = characters.length > 32 ? characters.slice(0, 32).join("") + "…" : text;
@@ -256,13 +290,15 @@ export function beginRun(input: { id: string; taskId: string; projectId: string;
     `).run(input.taskId, input.projectId, title, now);
     db().prepare("UPDATE projects SET updatedAt = ? WHERE id = ?").run(now, input.projectId);
     if (input.retry) {
-      db().prepare("UPDATE runs SET status = 'running', lease = ?, error = NULL, stopping = 0 WHERE id = ?")
-        .run(now + leaseDuration, input.id);
+      db().prepare(`
+        UPDATE runs SET status = 'running', lease = ?, error = NULL, stopping = 0,
+          recovering = 0, sandboxSessionId = NULL, attemptId = ? WHERE id = ?
+      `).run(now + leaseDuration, attemptId, input.id);
     } else {
       db().prepare(`
-        INSERT INTO runs (id, taskId, projectId, model, status, lease, prompt)
-        VALUES (?, ?, ?, ?, 'running', ?, ?)
-      `).run(input.id, input.taskId, input.projectId, input.model, now + leaseDuration, input.text);
+        INSERT INTO runs (id, taskId, projectId, model, status, lease, prompt, attemptId)
+        VALUES (?, ?, ?, ?, 'running', ?, ?, ?)
+      `).run(input.id, input.taskId, input.projectId, input.model, now + leaseDuration, input.text, attemptId);
       db().prepare(`
         INSERT INTO run_skills (runId, versionId)
         SELECT ?, versionId FROM skills WHERE projectId = ? AND enabled = 1
@@ -272,38 +308,110 @@ export function beginRun(input: { id: string; taskId: string; projectId: string;
       SELECT v.bundle FROM run_skills r JOIN skill_versions v ON v.id = r.versionId
       WHERE r.runId = ? ORDER BY v.name
     `).all(input.id).map(row => JSON.parse(String(row.bundle)) as SkillBundle);
-    return { skills, resume: task?.resume ? JSON.parse(String(task.resume)) as HarnessAgentResumeSessionState : undefined };
+    return { attemptId, skills, resume: task?.resume ? JSON.parse(String(task.resume)) as HarnessAgentResumeSessionState : undefined };
   });
 }
 
-export function heartbeat(id: string) {
-  return db().prepare(`UPDATE runs SET lease = ? WHERE id = ? AND status = 'running' RETURNING stopping`)
-    .get(Date.now() + leaseDuration, id);
+const ownedRun = "id = ? AND attemptId = ? AND status = 'running' AND recovering = 0 AND lease > ?";
+
+export function heartbeat(id: string, attemptId: string) {
+  const now = Date.now();
+  return db().prepare(`UPDATE runs SET lease = ? WHERE ${ownedRun} RETURNING stopping`)
+    .get(now + leaseDuration, id, attemptId, now);
+}
+
+export function ownsRun(id: string, attemptId: string) {
+  return Boolean(db().prepare(`SELECT 1 FROM runs WHERE ${ownedRun}`).get(id, attemptId, Date.now()));
+}
+
+export function attachRunSandbox(id: string, attemptId: string, sandboxSessionId: string) {
+  return db().prepare(`UPDATE runs SET sandboxSessionId = ? WHERE ${ownedRun} AND stopping = 0`)
+    .run(sandboxSessionId, id, attemptId, Date.now()).changes > 0;
 }
 
 export function requestStop(taskId: string, runId: string) {
-  return db().prepare("UPDATE runs SET stopping = 1 WHERE id = ? AND taskId = ? AND status = 'running'")
-    .run(runId, taskId).changes > 0;
+  return db().prepare(`
+    UPDATE runs SET stopping = 1 WHERE id = ? AND taskId = ? AND status = 'running' AND recovering = 0 AND lease > ?
+  `).run(runId, taskId, Date.now()).changes > 0;
 }
 
-export function saveResponse(id: string, message: UIMessage) {
-  db().prepare("UPDATE runs SET response = ? WHERE id = ? AND status = 'running'")
-    .run(JSON.stringify(message), id);
+export function saveResponse(id: string, attemptId: string, message: UIMessage) {
+  db().prepare(`UPDATE runs SET response = ?, responseRevision = responseRevision + 1 WHERE ${ownedRun}`)
+    .run(JSON.stringify(message), id, attemptId, Date.now());
 }
 
 export function endRun(input: {
-  id: string; taskId: string; projectId: string; status: RunStatus;
-  error: string | null; resume?: HarnessAgentResumeSessionState;
+  id: string; attemptId: string; status: Exclude<RunStatus, "running">;
+  error: string | null; resume?: HarnessAgentResumeSessionState; response?: UIMessage;
   contextLost: boolean; workspaceLost: boolean;
 }) {
-  transaction(() => {
-    const result = db().prepare("UPDATE runs SET status = ?, error = ? WHERE id = ? AND status = 'running'")
-      .run(input.status, input.error, input.id);
-    if (result.changes === 0) return;
+  return transaction(() => {
+    const response = input.response ? JSON.stringify(input.response) : null;
+    const run = db().prepare(`
+      UPDATE runs SET status = CASE WHEN stopping = 1 THEN 'stopped' ELSE ? END,
+        error = CASE WHEN stopping = 1 THEN NULL ELSE ? END, stopping = 0, lease = 0, response = COALESCE(?, response),
+        responseRevision = responseRevision + (? IS NOT NULL)
+      WHERE ${ownedRun} RETURNING taskId, projectId, status
+    `).get(input.status, input.error, response, response, input.id, input.attemptId, Date.now());
+    if (!run) return;
     if (input.resume) {
-      db().prepare("UPDATE tasks SET resume = ? WHERE id = ?").run(JSON.stringify(input.resume), input.taskId);
+      db().prepare("UPDATE tasks SET resume = ? WHERE id = ?").run(JSON.stringify(input.resume), run.taskId);
     }
-    if (input.contextLost) db().prepare("UPDATE tasks SET contextLost = 1 WHERE id = ?").run(input.taskId);
-    if (input.workspaceLost) db().prepare("UPDATE projects SET status = 'unavailable' WHERE id = ?").run(input.projectId);
+    if (input.contextLost) db().prepare("UPDATE tasks SET contextLost = 1 WHERE id = ?").run(run.taskId);
+    if (input.workspaceLost) db().prepare("UPDATE projects SET status = 'unavailable' WHERE id = ?").run(run.projectId);
+    return run.status as Exclude<RunStatus, "running">;
+  });
+}
+
+export function deferRunRecovery(id: string, attemptId: string, error: string, message?: UIMessage) {
+  const response = message ? JSON.stringify(message) : null;
+  db().prepare(`
+    UPDATE runs SET recovering = 1, lease = 0, error = ?, response = COALESCE(?, response),
+      responseRevision = responseRevision + (? IS NOT NULL) WHERE ${ownedRun}
+  `).run(error, response, response, id, attemptId, Date.now());
+}
+
+type RunRecovery = {
+  id: string;
+  attemptId: string | null;
+  projectId: string;
+  sandboxSessionId: string | null;
+  lease: number;
+};
+
+export function claimRunRecoveries(projectId?: string) {
+  const now = Date.now();
+  return db().prepare(`
+    UPDATE runs SET recovering = 1, lease = ?
+    WHERE id IN (
+      SELECT id FROM runs WHERE status = 'running' AND lease <= ?
+      ${projectId ? "AND projectId = ?" : ""} ORDER BY lease LIMIT 8
+    )
+    RETURNING id, attemptId, projectId, sandboxSessionId, lease
+  `).all(now + recoveryLeaseDuration, now, ...(projectId ? [projectId] : [])) as RunRecovery[];
+}
+
+export function ownsRunRecovery(recovery: RunRecovery) {
+  return Boolean(db().prepare(`
+    SELECT 1 FROM runs WHERE id = ? AND attemptId IS ? AND status = 'running'
+      AND recovering = 1 AND lease = ? AND lease > ?
+  `).get(recovery.id, recovery.attemptId, recovery.lease, Date.now()));
+}
+
+export function finishRunRecovery(recovery: RunRecovery, workspaceLost: boolean) {
+  return transaction(() => {
+    const contextMayHaveChanged = !recovery.attemptId || Boolean(recovery.sandboxSessionId);
+    const run = db().prepare(`
+      UPDATE runs SET status = 'failed', recovering = 0, stopping = 0, lease = 0, error = COALESCE(error, ?)
+      WHERE id = ? AND attemptId IS ? AND status = 'running' AND recovering = 1 AND lease = ? AND lease > ?
+      RETURNING taskId, projectId, error
+    `).get(contextMayHaveChanged ? interrupted : retryableStartupError,
+      recovery.id, recovery.attemptId, recovery.lease, Date.now());
+    if (!run) return false;
+    if (contextMayHaveChanged && run.error !== retryableStartupError) {
+      db().prepare("UPDATE tasks SET contextLost = 1 WHERE id = ?").run(run.taskId);
+    }
+    if (workspaceLost) db().prepare("UPDATE projects SET status = 'unavailable' WHERE id = ?").run(run.projectId);
+    return true;
   });
 }

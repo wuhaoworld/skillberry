@@ -1,12 +1,13 @@
+import { after } from "next/server";
 import { availableModels } from "@/lib/server/environment";
-import { getProjects, getTask, getTasks } from "@/lib/server/store";
+import { recoverRuns } from "@/lib/server/run-recovery";
+import { getProjects, getTasks } from "@/lib/server/store";
 import type { Workbench } from "@/lib/workbench";
 
-export function GET(request: Request) {
-  const id = new URL(request.url).searchParams.get("task");
-  const task = id ? getTask(id) : undefined;
-  if (id && !task) return new Response("任务不存在。", { status: 404 });
+export function GET() {
+  const tasks = getTasks();
+  if (tasks.some(task => task.recovering)) after(() => recoverRuns());
   return Response.json({
-    projects: getProjects(), tasks: getTasks(), models: availableModels(), task,
+    projects: getProjects(), tasks, models: availableModels(),
   } satisfies Workbench, { headers: { "Cache-Control": "no-store" } });
 }

@@ -43,14 +43,14 @@ export class WorkspaceUnavailable extends Error {}
 export function keepProjectAwake(
   projectId: string,
   signal: AbortSignal,
-  { resume = true, activityAt }: { resume?: boolean; activityAt?: number } = {},
+  { resume = true, activityAt, fetch }: { resume?: boolean; activityAt?: number; fetch?: typeof globalThis.fetch } = {},
 ) {
   // Read the deadline after any concurrent renewal, since extendTimeout adds to it.
   const previous = sandboxActivity.get(projectId);
   const activity = (async () => {
     await previous?.catch(() => {});
     signal.throwIfAborted();
-    const sandbox = await Sandbox.get({ name: sandboxName(projectId), resume, signal });
+    const sandbox = await Sandbox.get({ name: sandboxName(projectId), resume, signal, fetch });
     if (resume && sandbox.timeout !== sandboxIdleTimeout) {
       await sandbox.update({ timeout: sandboxIdleTimeout }, { signal });
     }
@@ -76,18 +76,51 @@ export function keepProjectAwake(
   return activity;
 }
 
-export async function openProject(projectId: string, signal: AbortSignal) {
+export async function openProject(projectId: string, signal: AbortSignal, ownsExecution: () => boolean) {
+  let allowResume = true;
+  // The SDK normally auto-resumes on a stopped VM. A run must stay on its original session.
+  const fetchForRun: typeof fetch = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (!ownsExecution() || (!allowResume && url.searchParams.get("resume") === "true")) {
+      return Promise.reject(new Error("The run no longer has access to this sandbox session"));
+    }
+    return fetch(input, init);
+  };
+  let sandbox: Sandbox;
   try {
-    const sandbox = await keepProjectAwake(projectId, signal);
-    const command = await sandbox.runCommand({ cmd: "test", args: ["-d", workDir], signal });
-    if (command.exitCode !== 0) throw new WorkspaceUnavailable();
-    return sandbox;
+    sandbox = await keepProjectAwake(projectId, signal, { fetch: fetchForRun });
   } catch (error) {
     if (error instanceof APIError && error.response.status === 404) {
       throw new WorkspaceUnavailable();
     }
     throw error;
   }
+  allowResume = false;
+  const command = await sandbox.currentSession().runCommand({ cmd: "test", args: ["-d", workDir], signal });
+  if (command.exitCode !== 0) throw new WorkspaceUnavailable();
+  return sandbox;
+}
+
+export async function isolateProjectRun(projectId: string, sessionId: string | null, stillRecovering: () => boolean) {
+  const signal = AbortSignal.timeout(10_000);
+  let sandbox: Sandbox;
+  try {
+    sandbox = await Sandbox.get({ name: sandboxName(projectId), resume: false, signal });
+  } catch (error) {
+    if (error instanceof APIError && error.response.status === 404) return "missing";
+    throw error;
+  }
+  let session: ReturnType<Sandbox["currentSession"]>;
+  try {
+    session = sandbox.currentSession();
+  } catch {
+    return "isolated";
+  }
+  const inactive = (status: typeof session.status) => status === "stopped" || status === "aborted" || status === "failed";
+  if ((sessionId && session.sessionId !== sessionId) || inactive(session.status)) return "isolated";
+  if (session.status === "stopping" || session.status === "snapshotting" || !stillRecovering()) return "pending";
+  const stopped = await session.stop({ signal });
+  return inactive(stopped.session.status) ? "isolated" : "pending";
 }
 
 const filePath = z.string().min(1).max(240).refine(

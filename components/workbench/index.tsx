@@ -39,22 +39,26 @@ export function Workbench() {
   const sidebarDrag = useRef<{ x: number; width: number }>(null);
   const [loadError, setLoadError] = useState("");
   const [loaded, setLoaded] = useState(false);
-  const refreshVersion = useRef(0);
+  const refreshRequest = useRef<AbortController>(null);
   const hasActiveWork = data.tasks.some(task => task.status === "running")
     || data.projects.some(project => project.status === "preparing");
 
   const refresh = useCallback(async () => {
-    const version = ++refreshVersion.current;
+    refreshRequest.current?.abort();
+    const request = new AbortController();
+    refreshRequest.current = request;
     try {
-      const response = await fetch("/api/workbench", { cache: "no-store" });
+      const response = await fetch("/api/workbench", { cache: "no-store", signal: request.signal });
       if (!response.ok) throw new Error();
       const next: WorkspaceData = await response.json();
-      if (version !== refreshVersion.current) return;
+      if (request.signal.aborted) return;
       setData(next);
       setLoaded(true);
       setLoadError("");
     } catch {
-      if (version === refreshVersion.current) setLoadError("暂时无法加载工作台。");
+      if (!request.signal.aborted) setLoadError("暂时无法加载工作台。");
+    } finally {
+      if (refreshRequest.current === request) refreshRequest.current = null;
     }
   }, []);
 
@@ -78,13 +82,23 @@ export function Workbench() {
     return () => {
       clearTimeout(start);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
+      refreshRequest.current?.abort();
     };
   }, [refresh]);
 
   useEffect(() => {
     if (!hasActiveWork) return;
-    const interval = setInterval(() => { if (!document.hidden) void refresh(); }, 2_000);
-    return () => clearInterval(interval);
+    let closed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      if (!document.hidden && !refreshRequest.current) await refresh();
+      if (!closed) timer = setTimeout(() => { void poll(); }, 2_000);
+    };
+    timer = setTimeout(() => { void poll(); }, 2_000);
+    return () => {
+      closed = true;
+      clearTimeout(timer);
+    };
   }, [hasActiveWork, refresh]);
 
   function navigate(next: View) {

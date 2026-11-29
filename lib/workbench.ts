@@ -44,10 +44,12 @@ export type Task = {
   status: RunStatus;
   error: string | null;
   stopping: boolean;
+  recovering: boolean;
   retryable: boolean;
   contextLost: boolean;
 };
 
-export type TaskDetail = Task & { messages: UIMessage[] };
+export type TaskHistoryRun = { cursor: number; revision: number; messages: UIMessage[] };
+export type TaskHistory = { task: Task; runs: TaskHistoryRun[]; hasMore: boolean };
 export type Model = { id: string; name: string };
-export type Workbench = { projects: Project[]; tasks: Task[]; models: Model[]; task?: TaskDetail };
+export type Workbench = { projects: Project[]; tasks: Task[]; models: Model[] };

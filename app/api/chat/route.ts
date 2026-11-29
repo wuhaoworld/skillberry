@@ -4,13 +4,49 @@ import { after } from "next/server";
 import { z } from "zod";
 import { availableModels, keepProjectAwake, networkSession, openProject, projectAgent, WorkspaceUnavailable } from "@/lib/server/environment";
 import type { SkillBundle } from "@/lib/server/skill-package";
-import { beginRun, endRun, heartbeat, requestStop, retryableStartupError, saveResponse } from "@/lib/server/store";
+import { recoverRuns } from "@/lib/server/run-recovery";
+import { attachRunSandbox, beginRun, deferRunRecovery, endRun, heartbeat, ownsRun, requestStop, retryableStartupError, saveResponse } from "@/lib/server/store";
 import type { RunStatus } from "@/lib/workbench";
 
 const runKey = z.object({ taskId: z.uuid(), id: z.uuid() });
 const send = runKey.extend({ projectId: z.uuid(), model: z.string(), text: z.string().trim().min(1).max(20_000), retry: z.boolean().optional() });
 const skillCall = z.object({ skill: z.string() });
 const skillFileCall = z.object({ name: z.string(), path: z.string() });
+const contextError = "原对话上下文已无法恢复。请在此项目中新建对话。";
+
+class CancellationTimeout extends Error {}
+
+async function settleAfterAbort<T>(work: Promise<T>, signal: AbortSignal) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let startDeadline = () => {};
+  const deadline = new Promise<never>((_, reject) => {
+    startDeadline = () => {
+      timer = setTimeout(() => reject(new CancellationTimeout("Run did not settle after cancellation")), 5_000);
+    };
+  });
+  signal.addEventListener("abort", startDeadline, { once: true });
+  if (signal.aborted) startDeadline();
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    signal.removeEventListener("abort", startDeadline);
+    clearTimeout(timer);
+  }
+}
+
+async function stopSession(session: HarnessAgentSession) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      session.stop(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Session shutdown timed out")), 15_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function redact(chunk: UIMessageChunk, skills: SkillBundle[]): UIMessageChunk | undefined {
   switch (chunk.type) {
@@ -68,21 +104,33 @@ export async function POST(request: Request) {
   }
 
   const accepted = beginRun(input);
-  if (accepted.error !== undefined) return new Response(accepted.error, { status: 409 });
+  if (accepted.error !== undefined) {
+    after(() => recoverRuns(input.projectId));
+    return new Response(accepted.error, { status: 409 });
+  }
 
+  const { attemptId } = accepted;
   const assistantId = `assistant-${input.id}`;
-  const controller = new AbortController();
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(300_000)]);
+  const stop = new AbortController();
+  const leaseLost = new AbortController();
+  const timeout = AbortSignal.timeout(300_000);
+  const signal = AbortSignal.any([stop.signal, leaseLost.signal, timeout]);
   const timer = setInterval(() => {
-    const state = heartbeat(input.id);
-    if (!state || state.stopping) controller.abort();
+    try {
+      const state = heartbeat(input.id, attemptId);
+      if (!state) leaseLost.abort();
+      else if (state.stopping) stop.abort();
+    } catch (cause) {
+      console.error("Run heartbeat failed", input.id, cause instanceof Error ? cause.name : "Unknown");
+      leaseLost.abort();
+    }
   }, 500);
   const genericError = "Agent 执行失败。请检查模型配置与项目状态后再试。";
 
   const stream = createUIMessageStream({
     onError: () => genericError,
     execute: async ({ writer }) => {
-      let status: RunStatus = "failed";
+      let status: Exclude<RunStatus, "running"> = "failed";
       let error: string | null = null;
       let workspaceLost = false;
       let contextLost = false;
@@ -90,12 +138,19 @@ export async function POST(request: Request) {
       let resume: HarnessAgentResumeSessionState | undefined;
       let latest: UIMessage | undefined;
       let workspaceOpened = false;
+      let sandboxAttached = false;
       let turnStarted = false;
+      let needsRecovery = false;
 
       try {
         writer.write({ type: "data-stage", data: "正在准备工作区" });
-        const sandbox = await openProject(input.projectId, signal);
+        const sandbox = await settleAfterAbort(
+          openProject(input.projectId, signal, () => !leaseLost.signal.aborted && ownsRun(input.id, attemptId)), signal,
+        );
         workspaceOpened = true;
+        signal.throwIfAborted();
+        sandboxAttached = attachRunSandbox(input.id, attemptId, sandbox.currentSession().sessionId);
+        if (!sandboxAttached) throw new Error("Run no longer accepts a sandbox session");
         const agent = projectAgent(sandbox, signal, accepted.skills);
         // A turn can be cancelled while its bridge is still needed to save the session.
         const startup = new AbortController();
@@ -103,17 +158,19 @@ export async function POST(request: Request) {
         signal.addEventListener("abort", cancelStartup, { once: true });
         if (signal.aborted) cancelStartup();
         try {
-          session = await agent.createSession({
+          session = await settleAfterAbort(agent.createSession({
             sessionId: input.taskId, resumeFrom: accepted.resume,
             sandboxSession: networkSession(sandbox), abortSignal: startup.signal,
-          });
+          }), signal);
         } finally {
           signal.removeEventListener("abort", cancelStartup);
         }
         signal.throwIfAborted();
         writer.write({ type: "data-stage", data: "Agent 正在执行" });
         turnStarted = true;
-        const result = await agent.stream({ session, options: { model: input.model }, prompt: input.text, abortSignal: signal });
+        const result = await settleAfterAbort(
+          agent.stream({ session, options: { model: input.model }, prompt: input.text, abortSignal: signal }), signal,
+        );
 
         let lastSave = 0;
         const skillCalls = new Map<string, string>();
@@ -146,7 +203,7 @@ export async function POST(request: Request) {
           },
         })).tee();
 
-        await Promise.all([
+        await settleAfterAbort(Promise.all([
           output.pipeTo(new WritableStream({
             write(chunk) {
               if (chunk.type === "error" || (chunk.type === "finish" && chunk.finishReason === "error")) error = genericError;
@@ -158,46 +215,56 @@ export async function POST(request: Request) {
               latest = message;
               const now = Date.now();
               if (now - lastSave >= 400 && message.parts.length) {
-                saveResponse(input.id, message);
+                saveResponse(input.id, attemptId, message);
                 lastSave = now;
               }
             }
           })(),
-        ]);
+        ]), signal);
         status = error ? "failed" : "completed";
       } catch (cause) {
         workspaceLost = cause instanceof WorkspaceUnavailable;
-        contextLost = !signal.aborted && workspaceOpened && !session && Boolean(accepted.resume);
+        contextLost = !signal.aborted && sandboxAttached && !session && Boolean(accepted.resume);
         console.error("Agent turn failed", input.id, cause instanceof Error ? cause.name : "Unknown");
+        needsRecovery = sandboxAttached && (!session || cause instanceof CancellationTimeout);
         error = workspaceLost ? "项目文件工作区已无法恢复，历史对话仍可查看。"
-          : contextLost ? "原对话上下文已无法恢复。请在此项目中新建对话。"
+          : contextLost ? contextError
           : turnStarted ? genericError : retryableStartupError;
       } finally {
         if (session) {
           try {
-            resume = await session.stop();
-            contextLost = Boolean(resume.continueFrom);
+            resume = await stopSession(session);
+            needsRecovery ||= Boolean(resume.continueFrom);
           } catch (cause) {
             console.error("Agent session could not save", input.id, cause instanceof Error ? cause.name : "Unknown");
-            contextLost = true;
-          }
-          if (contextLost) {
-            status = "failed";
-            error = "原对话上下文已无法恢复。请在此项目中新建对话。";
+            needsRecovery = true;
           }
         }
 
-        if (controller.signal.aborted) {
+        if (stop.signal.aborted) {
           status = "stopped";
           error = null;
-        } else if (signal.aborted) {
+        } else if (timeout.aborted) {
           status = "failed";
-          error = "执行超时，请查看已有输出后重试。";
+          error = "执行超时，请查看已保存的输出。";
         }
 
         clearInterval(timer);
-        if (latest?.parts.length) saveResponse(input.id, latest);
-        endRun({ ...input, status, error, resume, contextLost, workspaceLost });
+        const response = latest?.parts.length ? latest : undefined;
+        if (needsRecovery || leaseLost.signal.aborted) {
+          const recoveryError = error && (timeout.aborted || !session) ? error : contextError;
+          deferRunRecovery(input.id, attemptId, recoveryError, response);
+          after(() => recoverRuns(input.projectId));
+          writer.write({ type: "data-stage", data: "正在恢复项目工作区" });
+          return;
+        }
+
+        const finished = endRun({ id: input.id, attemptId, status, error, resume, response, contextLost, workspaceLost });
+        if (!finished) {
+          after(() => recoverRuns(input.projectId));
+          writer.write({ type: "data-stage", data: "正在恢复项目工作区" });
+          return;
+        }
         if (workspaceOpened) {
           after(async () => {
             try {
@@ -207,7 +274,7 @@ export async function POST(request: Request) {
             }
           });
         }
-        writer.write({ type: "data-stage", data: status === "stopped" ? "已停止" : error || "已完成" });
+        writer.write({ type: "data-stage", data: finished === "stopped" ? "已停止" : error || "已完成" });
       }
     },
   });

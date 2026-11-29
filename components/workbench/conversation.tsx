@@ -19,7 +19,7 @@ import {
   MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport,
 } from "@/components/ui/message-scroller";
 import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
-import type { Model, Project, Task, Workbench } from "@/lib/workbench";
+import type { Model, Project, Task, TaskHistory, TaskHistoryRun } from "@/lib/workbench";
 import { SkillPicker } from "./skill-picker";
 
 type Props = {
@@ -52,19 +52,27 @@ const labels = {
 };
 
 export function Conversation(props: Props) {
-  const { id, existing, project, task, modelOptions, refresh } = props;
+  const { id, existing, project, task: summary, modelOptions, refresh } = props;
   const [draft, setDraft] = useState("");
   const [selectedModel, setSelectedModel] = useState("");
   const [stage, setStage] = useState("");
   const [pendingRun, setPendingRun] = useState("");
   const [stoppingRun, setStoppingRun] = useState("");
   const [actionError, setActionError] = useState("");
-  const [loadingHistory, setLoadingHistory] = useState(existing);
+  const [historyTask, setHistoryTask] = useState<Task>();
+  const [historyError, setHistoryError] = useState("");
+  const [historyRetry, setHistoryRetry] = useState(0);
+  const [hasOlder, setHasOlder] = useState(false);
+  const [olderCursor, setOlderCursor] = useState<number>();
+  const [olderError, setOlderError] = useState("");
+  const historyRuns = useRef<TaskHistoryRun[]>([]);
   const accepted = useRef(false);
   const requestKey = useRef<{ text: string; projectId: string; model: string; id: string }>(null);
   const form = useRef<HTMLFormElement>(null);
   const section = useRef<HTMLElement>(null);
   const composer = useRef<HTMLDivElement>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const beforePrepend = useRef<{ top: number; height: number }>(null);
   const { messages, sendMessage, status, error, clearError, setMessages } = useChat({
     id,
     transport,
@@ -78,6 +86,9 @@ export function Conversation(props: Props) {
     },
   });
 
+  const task = historyTask ?? summary;
+  const historyReady = !existing || Boolean(historyTask);
+  const loadingHistory = !historyReady && !historyError;
   const sending = status === "submitted" || status === "streaming" || Boolean(pendingRun);
   const running = sending || task?.status === "running";
   const isChat = existing || running;
@@ -85,31 +96,72 @@ export function Conversation(props: Props) {
   const stopping = Boolean(runId && (stoppingRun === runId || task?.stopping && task.runId === runId));
   const model = selectedModel || (modelOptions.some(item => item.id === task?.model) ? task?.model : modelOptions[0]?.id);
   const modelName = modelOptions.find(item => item.id === model)?.name;
-  const canSend = Boolean(id && !loadingHistory && project?.status === "ready" && modelName && draft.trim() && !running && !props.busy && !task?.contextLost);
-  const lastStatus = task?.status;
-  const lastRun = task?.runId;
+  const canSend = Boolean(id && historyReady && project?.status === "ready" && modelName && draft.trim() && !running && !props.busy && !task?.contextLost);
+  const summaryStatus = summary?.status;
+  const summaryRun = summary?.runId;
 
   useEffect(() => {
     if (!existing || sending) return;
     const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let poll = summaryStatus === "running";
 
     async function load() {
       try {
-        const response = await fetch(`/api/workbench?task=${encodeURIComponent(id)}`, { signal: controller.signal, cache: "no-store" });
+        const newest = historyRuns.current.at(-1);
+        const query = olderCursor !== undefined ? `?before=${olderCursor}`
+          : newest ? `?since=${newest.cursor}&revision=${newest.revision}` : "";
+        const response = await fetch(`/api/tasks/${encodeURIComponent(id)}${query}`, {
+          signal: controller.signal, cache: "no-store",
+        });
         if (!response.ok) throw new Error(response.status === 404 ? "任务不存在，请新建对话。" : "暂时无法读取任务历史。");
-        const snapshot: Workbench = await response.json();
+        const snapshot: TaskHistory = await response.json();
         if (controller.signal.aborted) return;
-        if (snapshot.task) setMessages(snapshot.task.messages);
-        setLoadingHistory(false);
+        if (!newest || olderCursor !== undefined) setHasOlder(snapshot.hasMore);
+        if (snapshot.runs.length) {
+          const merged = new Map(historyRuns.current.map(run => [run.cursor, run]));
+          for (const run of snapshot.runs) merged.set(run.cursor, run);
+          historyRuns.current = [...merged.values()].sort((a, b) => a.cursor - b.cursor);
+          if (olderCursor !== undefined && viewport.current) {
+            beforePrepend.current = { top: viewport.current.scrollTop, height: viewport.current.scrollHeight };
+          }
+          setMessages(historyRuns.current.flatMap(run => run.messages));
+        }
+        setHistoryTask(snapshot.task);
+        setHistoryError("");
+        poll = snapshot.task.status === "running";
+        if (olderCursor === undefined && newest && snapshot.hasMore) scheduleLoad(0);
       } catch (cause) {
-        if (!controller.signal.aborted) setActionError(cause instanceof Error ? cause.message : "暂时无法读取任务历史。");
+        if (!controller.signal.aborted) {
+          const message = cause instanceof Error ? cause.message : "暂时无法读取任务历史。";
+          if (olderCursor !== undefined) setOlderError(message);
+          else setHistoryError(message);
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          if (olderCursor !== undefined) setOlderCursor(undefined);
+          else if (poll && timer === undefined) scheduleLoad(1_500);
+        }
       }
     }
 
-    void load();
-    const interval = lastStatus === "running" ? setInterval(() => { void load(); }, 1_500) : undefined;
-    return () => { controller.abort(); clearInterval(interval); };
-  }, [id, existing, sending, lastStatus, lastRun, setMessages]);
+    function scheduleLoad(delay: number) {
+      timer = setTimeout(() => {
+        timer = undefined;
+        void load();
+      }, delay);
+    }
+
+    scheduleLoad(0);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [id, existing, sending, summaryStatus, summaryRun, historyRetry, olderCursor, setMessages]);
+
+  useLayoutEffect(() => {
+    const previous = beforePrepend.current;
+    if (!previous || !viewport.current) return;
+    beforePrepend.current = null;
+    viewport.current.scrollTop = previous.top + viewport.current.scrollHeight - previous.height;
+  }, [messages]);
 
   useLayoutEffect(() => {
     const container = section.current;
@@ -171,7 +223,7 @@ export function Conversation(props: Props) {
     : undefined;
 
   async function stop() {
-    if (!runId || stopping) return;
+    if (!runId || stopping || task?.recovering) return;
     setStoppingRun(runId);
     setActionError("");
     try {
@@ -201,10 +253,22 @@ export function Conversation(props: Props) {
       {isChat ? (
         <MessageScrollerProvider autoScroll defaultScrollPosition="end">
           <MessageScroller className="absolute inset-0">
-            <MessageScrollerViewport aria-label="对话记录"
+            <MessageScrollerViewport ref={viewport} aria-label="对话记录" className="[overflow-anchor:none]"
               onScroll={event => props.onScrolledPastTop(event.currentTarget.scrollTop >= 10)}>
               <MessageScrollerContent className="mx-auto w-[calc(100%-52px)] max-w-3xl pt-5.5 [@media(max-width:680px)]:w-[calc(100%-28px)]">
                 {loadingHistory && !messages.length && <p className="text-[13px] text-muted-foreground">正在加载任务记录</p>}
+                {hasOlder && (
+                  <div className="self-center text-center">
+                    {olderError && <p className="text-[13px] text-destructive" role="status">{olderError}</p>}
+                    <Button type="button" variant="ghost" size="sm" disabled={sending || olderCursor !== undefined}
+                      onClick={() => {
+                        setOlderError("");
+                        setOlderCursor(historyRuns.current[0]?.cursor);
+                      }}>
+                      {olderCursor !== undefined ? "正在加载更早消息" : olderError ? "重试加载更早消息" : "加载更早消息"}
+                    </Button>
+                  </div>
+                )}
                 {messages.map((message, index) => (
                   <MessageScrollerItem key={message.id} messageId={message.id}>
                     <ChatMessage message={message} running={running && index === messages.length - 1} />
@@ -213,7 +277,8 @@ export function Conversation(props: Props) {
                 {(running || task?.status === "stopped" || task?.status === "failed") && (
                   <div className="flex items-center gap-2 text-[13px] text-muted-foreground" role="status">
                     {running && <LoaderCircle className="size-3.5 motion-safe:animate-spin" />}
-                    {running ? (stopping ? "正在停止" : sending ? stage || "正在准备工作区" : "Agent 正在执行")
+                    {running ? (task?.recovering ? "正在恢复项目工作区" : stopping ? "正在停止"
+                      : sending ? stage || "正在准备工作区" : "Agent 正在执行")
                       : task && labels[task.status]}
                   </div>
                 )}
@@ -233,6 +298,15 @@ export function Conversation(props: Props) {
         "mx-auto mt-auto w-[calc(100%-52px)] max-w-3xl flex-none text-foreground [@media(max-width:680px)]:w-[calc(100%-28px)]",
         isChat ? "relative z-1 bg-background pb-5.5" : "mb-[clamp(22px,5vh,52px)]",
       )}>
+        {historyError && (
+          <div className="mx-1 mb-2 flex items-center gap-2 text-[13px] text-destructive">
+            <p role="status">{historyError}</p>
+            <Button type="button" variant="ghost" size="sm" onClick={() => {
+              setHistoryError("");
+              setHistoryRetry(previous => previous + 1);
+            }}>重试加载历史</Button>
+          </div>
+        )}
         {notice && <p className="mx-1 mb-2 text-[13px] text-destructive" role="status">{notice}</p>}
         <div className={isChat ? undefined : "rounded-3xl bg-[#FAFAFA]"}>
           {!isChat && (
@@ -295,7 +369,7 @@ export function Conversation(props: Props) {
                   </DropdownMenuContent>
                 </DropdownMenu>
                 {running ? (
-                  <Button type="button" size="icon" className="rounded-full" aria-label="停止执行" disabled={stopping || !runId} onClick={stop}><Square /></Button>
+                  <Button type="button" size="icon" className="rounded-full" aria-label="停止执行" disabled={stopping || task?.recovering || !runId} onClick={stop}><Square /></Button>
                 ) : (
                   <Button type="submit" size="icon" className="rounded-full" aria-label="发送任务" disabled={!canSend}><ArrowUp /></Button>
                 )}
