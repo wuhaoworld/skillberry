@@ -24,6 +24,9 @@ const minSidebarWidth = 220;
 const maxSidebarWidth = 500;
 const sidebarItemBaseClassName = "font-normal active:not-aria-[haspopup]:translate-y-0";
 const sidebarItemClassName = `${sidebarItemBaseClassName} hover:bg-foreground/4!`;
+const projectContentWidth = "mx-auto w-full max-w-6xl";
+const projectContentPadding = "px-6.5 [@media(max-width:680px)]:px-4";
+const projectPanelClassName = `min-h-0 flex-1 overflow-auto py-6 ${projectContentPadding}`;
 
 export function Workbench() {
   const [data, setData] = useState(initialData);
@@ -292,7 +295,7 @@ export function Workbench() {
         />
       </aside>
       <main className="flex min-h-0 min-w-0 flex-col">
-        <header className={`flex flex-none items-center gap-2.5 pe-6.5 [@media(max-width:680px)]:pe-3 ${view.existing ? "h-[46px] border-b ps-3 [@media(max-width:680px)]:gap-1.5 [@media(max-width:680px)]:ps-2" : "h-15.5 ps-6.5 [@media(max-width:680px)]:h-13 [@media(max-width:680px)]:ps-3"} ${showConversationDivider && view.existing ? "border-border" : "border-transparent"}`}>
+        <header className={`flex flex-none items-center gap-2.5 pe-6.5 [@media(max-width:680px)]:pe-3 ${view.existing || view.overview ? "h-[46px] border-b ps-3 [@media(max-width:680px)]:gap-1.5 [@media(max-width:680px)]:ps-2" : "h-15.5 ps-6.5 [@media(max-width:680px)]:h-13 [@media(max-width:680px)]:ps-3"} ${showConversationDivider && view.existing ? "border-border" : "border-transparent"}`}>
           <Button className="hidden [@media(max-width:680px)]:inline-flex" variant="ghost" size="icon" aria-label="打开侧栏" onClick={() => setMobileMenu(true)}><Menu /></Button>
           {view.existing && task ? (
             <div className="flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground">
@@ -309,8 +312,8 @@ export function Workbench() {
               <strong className="truncate font-[550] text-foreground">{task.title}</strong>
             </div>
           ) : view.overview && project ? (
-            <div className="flex min-w-0 items-center gap-2 text-sm font-medium">
-              <FolderOpen className="size-4 shrink-0 text-muted-foreground" /><span className="truncate">{project.name}</span>
+            <div className="flex h-7 min-w-0 items-center gap-2.25 border border-transparent ps-1.5 text-[0.8rem] font-normal text-muted-foreground">
+              <FolderOpen className="size-3.5 shrink-0" /><span className="truncate">{project.name}</span>
             </div>
           ) : null}
         </header>
@@ -318,15 +321,17 @@ export function Workbench() {
         {view.overview ? project ? (
           <Tabs.Root key={project.id} value={view.tab ?? "conversations"} className="flex min-h-0 flex-1 flex-col"
             onValueChange={value => navigate({ projectId: project.id, overview: true, tab: value as ProjectTab })}>
-            <Tabs.List aria-label="项目视图" className="flex shrink-0 gap-5 border-b px-6.5 [@media(max-width:680px)]:px-4">
-              {([["conversations", "对话"], ["skills", "Skills"]] as const).map(([value, label]) => (
-                <Tabs.Tab key={value} value={value} className="-mb-px border-b-2 border-transparent px-1 py-2.5 text-sm font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-active:border-primary data-active:text-foreground">
-                  {label}
-                </Tabs.Tab>
-              ))}
-            </Tabs.List>
-            <Tabs.Panel value="conversations" className="min-h-0 flex-1 overflow-auto px-6.5 py-6 [@media(max-width:680px)]:px-4">
-              <div className="mx-auto grid max-w-5xl gap-4">
+            <div className={`shrink-0 pt-4 [@media(max-width:680px)]:pt-1.5 ${projectContentPadding}`}>
+              <Tabs.List aria-label="项目视图" className={`flex items-center gap-1 ${projectContentWidth}`}>
+                {([["conversations", "对话"], ["skills", "Skills"]] as const).map(([value, label]) => (
+                  <Tabs.Tab key={value} value={value} className="inline-flex h-9 shrink-0 items-center justify-center rounded-full px-3.5 text-sm text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-active:bg-muted data-active:font-semibold data-active:text-foreground">
+                    {label}
+                  </Tabs.Tab>
+                ))}
+              </Tabs.List>
+            </div>
+            <Tabs.Panel value="conversations" className={projectPanelClassName}>
+              <div className={`grid gap-4 ${projectContentWidth}`}>
                 <div className="flex items-center justify-between gap-3">
                   <h2 className="font-heading text-xl font-semibold tracking-tight">项目对话</h2>
                   <Button type="button" onClick={() => startDraft(project.id)}><SquarePen data-icon="inline-start" />新建对话</Button>
@@ -345,8 +350,8 @@ export function Workbench() {
                 ) : <p className="text-sm text-muted-foreground">这个项目还没有对话。</p>}
               </div>
             </Tabs.Panel>
-            <Tabs.Panel value="skills" className="min-h-0 flex-1 overflow-auto px-6.5 py-6 [@media(max-width:680px)]:px-4">
-              <div className="mx-auto max-w-5xl">
+            <Tabs.Panel value="skills" className={projectPanelClassName}>
+              <div className={projectContentWidth}>
                 <ProjectSkills projectId={project.id} onChange={refresh} />
               </div>
             </Tabs.Panel>
