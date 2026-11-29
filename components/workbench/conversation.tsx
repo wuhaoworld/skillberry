@@ -390,9 +390,9 @@ export function Conversation(props: Props) {
           )}
           <form ref={form} onSubmit={submit}>
             <input ref={fileInput} type="file" multiple accept={attachmentAccept} className="hidden" onChange={addAttachments} />
-            <InputGroup className="min-h-[117px] rounded-2xl bg-card text-card-foreground has-[[data-slot=input-group-control]:focus-visible]:border-input has-[[data-slot=input-group-control]:focus-visible]:ring-0 dark:bg-card">
+            <InputGroup className="min-h-[117px] gap-2 rounded-2xl bg-card p-3 text-card-foreground has-[[data-slot=input-group-control]:focus-visible]:border-input has-[[data-slot=input-group-control]:focus-visible]:ring-0 dark:bg-card">
               {attachments.length > 0 && (
-                <AttachmentGroup className="w-full px-4 pt-3.5 pb-0" aria-label="待发送附件">
+                <AttachmentGroup className="-mx-3 -mt-3 self-stretch scroll-px-3 px-3 pt-3" aria-label="待发送附件">
                   {attachments.map((file, index) => (
                     <ChatAttachmentCard key={index} file={toFilePart(file)} onRemove={() => {
                       setAttachments(current => current.filter((_, position) => position !== index));
@@ -402,7 +402,7 @@ export function Conversation(props: Props) {
                 </AttachmentGroup>
               )}
               <InputGroupTextarea aria-label="任务描述"
-                className="max-h-[min(26vh,210px)] min-h-[65px] px-4 pt-3.5 pb-1.5 text-[15px] md:text-[15px]"
+                className="max-h-[min(26vh,210px)] min-h-[51px] p-0 text-[15px] md:text-[15px]"
                 value={draft} maxLength={20_000}
                 placeholder={isChat ? "继续这项任务…" : "描述你想完成的任务"}
                 onChange={event => setDraft(event.target.value)}
@@ -412,10 +412,10 @@ export function Conversation(props: Props) {
                     form.current?.requestSubmit();
                   }
                 }} />
-              <InputGroupAddon align="block-end" className="flex-wrap justify-end px-2.75 pt-1.25 pb-2.75">
+              <InputGroupAddon align="block-end" className="flex-wrap justify-end p-0">
                 <Button type="button" variant="ghost" size="icon" className="mr-auto shrink-0 rounded-full text-foreground"
                   aria-label="添加附件" title="添加附件" disabled={running || readingAttachments}
-                  onClick={() => fileInput.current?.click()}><Plus className="size-5" /></Button>
+                  onClick={() => fileInput.current?.click()}><Plus /></Button>
                 {task && retryMessage && (
                   <Button type="button" variant="ghost"
                     onClick={() => void runPrompt(retryMessage.parts.find(part => part.type === "text")?.text ?? "", task.runId, task.model, retryMessage)}>重试本轮</Button>
