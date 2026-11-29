@@ -31,6 +31,10 @@ function openStore() {
       title TEXT NOT NULL, updatedAt INTEGER NOT NULL, resume TEXT,
       contextLost INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS project_bridges (
+      projectId TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+      sandboxSessionId TEXT NOT NULL, commandId TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS runs (
       id TEXT PRIMARY KEY, taskId TEXT NOT NULL REFERENCES tasks(id),
       projectId TEXT NOT NULL REFERENCES projects(id), model TEXT NOT NULL,
@@ -359,6 +363,23 @@ export function ownsRun(id: string, attemptId: string) {
 export function attachRunSandbox(id: string, attemptId: string, sandboxSessionId: string) {
   return db().prepare(`UPDATE runs SET sandboxSessionId = ? WHERE ${ownedRun} AND stopping = 0`)
     .run(sandboxSessionId, id, attemptId, Date.now()).changes > 0;
+}
+
+export function projectBridge(projectId: string) {
+  return db().prepare("SELECT sandboxSessionId, commandId FROM project_bridges WHERE projectId = ?")
+    .get(projectId) as { sandboxSessionId: string; commandId: string } | undefined;
+}
+
+export function recordProjectBridge(id: string, attemptId: string, commandId: string) {
+  return db().prepare(`
+    INSERT INTO project_bridges (projectId, sandboxSessionId, commandId)
+    SELECT projectId, sandboxSessionId, ? FROM runs WHERE ${ownedRun} AND sandboxSessionId IS NOT NULL
+    ON CONFLICT(projectId) DO UPDATE SET sandboxSessionId = excluded.sandboxSessionId, commandId = excluded.commandId
+  `).run(commandId, id, attemptId, Date.now()).changes > 0;
+}
+
+export function forgetProjectBridge(projectId: string, commandId: string) {
+  db().prepare("DELETE FROM project_bridges WHERE projectId = ? AND commandId = ?").run(projectId, commandId);
 }
 
 export function requestStop(taskId: string, runId: string) {

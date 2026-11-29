@@ -43,7 +43,9 @@ export class WorkspaceUnavailable extends Error {}
 export function keepProjectAwake(
   projectId: string,
   signal: AbortSignal,
-  { resume = true, activityAt, fetch }: { resume?: boolean; activityAt?: number; fetch?: typeof globalThis.fetch } = {},
+  { resume = true, activityAt, minimumRemaining, fetch }: {
+    resume?: boolean; activityAt?: number; minimumRemaining?: number; fetch?: typeof globalThis.fetch;
+  } = {},
 ) {
   // Read the deadline after any concurrent renewal, since extendTimeout adds to it.
   const previous = sandboxActivity.get(projectId);
@@ -56,7 +58,8 @@ export function keepProjectAwake(
     }
     const expiresAt = sandbox.expiresAt?.getTime();
     const now = Date.now();
-    if (expiresAt !== undefined && expiresAt > now && sandbox.status === "running") {
+    if (expiresAt !== undefined && expiresAt > now && sandbox.status === "running" &&
+      (minimumRemaining === undefined || expiresAt - now < minimumRemaining)) {
       const extension = (activityAt ?? now) + sandboxIdleTimeout - expiresAt;
       if (extension > 0) {
         try {
@@ -76,19 +79,24 @@ export function keepProjectAwake(
   return activity;
 }
 
-export async function openProject(projectId: string, signal: AbortSignal, ownsExecution: () => boolean) {
+export async function openProject(
+  projectId: string,
+  signal: AbortSignal,
+  ownsExecution: () => boolean,
+  { minimumRemaining, canCloseBridge }: { minimumRemaining?: number; canCloseBridge?: (url: URL) => boolean } = {},
+) {
   let allowResume = true;
   // The SDK normally auto-resumes on a stopped VM. A run must stay on its original session.
   const fetchForRun: typeof fetch = (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
-    if (!ownsExecution() || (!allowResume && url.searchParams.get("resume") === "true")) {
+    if ((!ownsExecution() && !canCloseBridge?.(url)) || (!allowResume && url.searchParams.get("resume") === "true")) {
       return Promise.reject(new Error("The run no longer has access to this sandbox session"));
     }
     return fetch(input, init);
   };
   let sandbox: Sandbox;
   try {
-    sandbox = await keepProjectAwake(projectId, signal, { fetch: fetchForRun });
+    sandbox = await keepProjectAwake(projectId, signal, { fetch: fetchForRun, minimumRemaining });
   } catch (error) {
     if (error instanceof APIError && error.response.status === 404) {
       throw new WorkspaceUnavailable();

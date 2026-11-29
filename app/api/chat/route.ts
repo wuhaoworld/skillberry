@@ -1,13 +1,14 @@
 import { consumeStream, createUIMessageStream, createUIMessageStreamResponse, readUIMessageStream, toUIMessageStream, type UIMessage, type UIMessageChunk } from "ai";
-import type { HarnessAgentResumeSessionState, HarnessAgentSession } from "@ai-sdk/harness/agent";
+import type { HarnessAgentResumeSessionState } from "@ai-sdk/harness/agent";
 import { after } from "next/server";
 import { z } from "zod";
 import { attachmentLimitMessage, attachmentTypeMessage } from "@/lib/chat-attachments";
 import { attachmentPrompt, chatAttachmentsSchema } from "@/lib/server/chat-attachments";
 import { availableModels, keepProjectAwake, networkSession, openProject, projectAgent, WorkspaceUnavailable } from "@/lib/server/environment";
+import { canCloseBridge, claudeResume, closeProjectSession, parkProjectSession, reclaimProjectBridge, stopProjectSession, takeProjectSession, trackBridgeCommand, type ProjectSession, type ProjectSessionAccess } from "@/lib/server/project-session";
 import type { SkillBundle } from "@/lib/server/skill-package";
 import { recoverRuns } from "@/lib/server/run-recovery";
-import { attachRunSandbox, beginRun, deferRunRecovery, endRun, heartbeat, ownsRun, requestStop, retryableStartupError, saveResponse } from "@/lib/server/store";
+import { attachRunSandbox, beginRun, deferRunRecovery, endRun, heartbeat, ownsRun, recordProjectBridge, requestStop, retryableStartupError, saveResponse } from "@/lib/server/store";
 import type { RunStatus } from "@/lib/workbench";
 
 const runKey = z.object({ taskId: z.uuid(), id: z.uuid() });
@@ -18,6 +19,8 @@ const send = runKey.extend({
 const skillCall = z.object({ skill: z.string() });
 const skillFileCall = z.object({ name: z.string(), path: z.string() });
 const contextError = "原对话上下文已无法恢复。请在此项目中新建对话。";
+const runTimeout = 300_000;
+const minimumSandboxTime = runTimeout + 15_000;
 
 class CancellationTimeout extends Error {}
 
@@ -35,20 +38,6 @@ async function settleAfterAbort<T>(work: Promise<T>, signal: AbortSignal) {
     return await Promise.race([work, deadline]);
   } finally {
     signal.removeEventListener("abort", startDeadline);
-    clearTimeout(timer);
-  }
-}
-
-async function stopSession(session: HarnessAgentSession) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      session.stop(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Session shutdown timed out")), 15_000);
-      }),
-    ]);
-  } finally {
     clearTimeout(timer);
   }
 }
@@ -123,8 +112,9 @@ export async function POST(request: Request) {
   const assistantId = `assistant-${input.id}`;
   const stop = new AbortController();
   const leaseLost = new AbortController();
-  const timeout = AbortSignal.timeout(300_000);
+  const timeout = AbortSignal.timeout(runTimeout);
   const signal = AbortSignal.any([stop.signal, leaseLost.signal, timeout]);
+  const ownsExecution = () => !leaseLost.signal.aborted && ownsRun(input.id, attemptId);
   const timer = setInterval(() => {
     try {
       const state = heartbeat(input.id, attemptId);
@@ -148,8 +138,9 @@ export async function POST(request: Request) {
       let error: string | null = null;
       let workspaceLost = false;
       let contextLost = false;
-      let session: HarnessAgentSession | undefined;
+      let runtime: ProjectSession | undefined;
       let resume: HarnessAgentResumeSessionState | undefined;
+      let claudeSessionId: string | undefined;
       let latest: UIMessage | undefined;
       let workspaceOpened = false;
       let sandboxAttached = false;
@@ -157,34 +148,50 @@ export async function POST(request: Request) {
       let needsRecovery = false;
 
       try {
-        writeStage("正在准备工作区");
-        const sandbox = await settleAfterAbort(
-          openProject(input.projectId, signal, () => !leaseLost.signal.aborted && ownsRun(input.id, attemptId)), signal,
+        runtime = await takeProjectSession(input.projectId, input.taskId, minimumSandboxTime);
+        if (!runtime) writeStage("正在准备工作区");
+        const access: ProjectSessionAccess = runtime?.access ?? { ownsExecution };
+        access.ownsExecution = ownsExecution;
+        const sandbox = runtime?.sandbox ?? await settleAfterAbort(
+          openProject(input.projectId, signal, () => access.ownsExecution(), {
+            minimumRemaining: minimumSandboxTime,
+            canCloseBridge: url => canCloseBridge(access, url),
+          }), signal,
         );
         workspaceOpened = true;
+        if (!runtime) await reclaimProjectBridge(input.projectId, sandbox, signal);
         signal.throwIfAborted();
         sandboxAttached = attachRunSandbox(input.id, attemptId, sandbox.currentSession().sessionId);
         if (!sandboxAttached) throw new Error("Run no longer accepts a sandbox session");
+        // Tool callbacks and Skills are built with the current turn's inputs.
         const agent = projectAgent(sandbox, signal, accepted.skills);
-        // A turn can be cancelled while its bridge is still needed to save the session.
-        const startup = new AbortController();
-        const cancelStartup = () => startup.abort(signal.reason);
-        signal.addEventListener("abort", cancelStartup, { once: true });
-        if (signal.aborted) cancelStartup();
-        try {
-          session = await settleAfterAbort(agent.createSession({
-            sessionId: input.taskId, resumeFrom: accepted.resume,
-            sandboxSession: networkSession(sandbox), abortSignal: startup.signal,
-          }), signal);
-        } finally {
-          signal.removeEventListener("abort", cancelStartup);
+        if (!runtime) {
+          // Cancellation during a turn must leave the bridge available to settle it.
+          const startup = new AbortController();
+          const cancelStartup = () => startup.abort(signal.reason);
+          signal.addEventListener("abort", cancelStartup, { once: true });
+          if (signal.aborted) cancelStartup();
+          try {
+            const session = await settleAfterAbort(trackBridgeCommand(sandbox, commandId => {
+              access.commandId = commandId;
+              if (!recordProjectBridge(input.id, attemptId, commandId)) {
+                throw new Error("Run no longer accepts a bridge command");
+              }
+            }, () => agent.createSession({
+              sessionId: input.taskId, resumeFrom: accepted.resume,
+              sandboxSession: networkSession(sandbox), abortSignal: startup.signal,
+            })), signal);
+            runtime = { taskId: input.taskId, sandbox, session, access, sandboxExpiresAt: sandbox.expiresAt?.getTime() ?? 0 };
+          } finally {
+            signal.removeEventListener("abort", cancelStartup);
+          }
         }
         signal.throwIfAborted();
         writeStage("Agent 正在执行");
         turnStarted = true;
         const result = await settleAfterAbort(
           agent.stream({
-            session, options: { model: input.model },
+            session: runtime.session, options: { model: input.model },
             prompt: attachmentPrompt(input.text, accepted.attachments), abortSignal: signal,
           }), signal,
         );
@@ -239,18 +246,26 @@ export async function POST(request: Request) {
           })(),
         ]), signal);
         status = error ? "failed" : "completed";
+        if (status === "completed") {
+          const metadata = await Promise.resolve(result.providerMetadata).catch(() => undefined);
+          const id = metadata?.["claude-code"]?.sessionId;
+          if (typeof id === "string" && id.length > 0) claudeSessionId = id;
+        }
       } catch (cause) {
         workspaceLost = cause instanceof WorkspaceUnavailable;
-        contextLost = !signal.aborted && sandboxAttached && !session && Boolean(accepted.resume);
+        contextLost = !signal.aborted && sandboxAttached && !runtime && Boolean(accepted.resume);
         console.error("Agent turn failed", input.id, cause instanceof Error ? cause.name : "Unknown");
-        needsRecovery = sandboxAttached && (!session || cause instanceof CancellationTimeout);
+        needsRecovery = sandboxAttached && (!runtime || cause instanceof CancellationTimeout);
         error = workspaceLost ? "项目文件工作区已无法恢复，历史对话仍可查看。"
           : contextLost ? contextError
           : turnStarted ? genericError : retryableStartupError;
       } finally {
-        if (session) {
+        const warm = status === "completed" && !signal.aborted && runtime?.access.commandId && claudeSessionId;
+        if (warm) {
+          resume = claudeResume(warm);
+        } else if (runtime) {
           try {
-            resume = await stopSession(session);
+            resume = await stopProjectSession(input.projectId, runtime);
             needsRecovery ||= Boolean(resume.continueFrom);
           } catch (cause) {
             console.error("Agent session could not save", input.id, cause instanceof Error ? cause.name : "Unknown");
@@ -269,7 +284,8 @@ export async function POST(request: Request) {
         clearInterval(timer);
         const response = latest?.parts.length ? latest : undefined;
         if (needsRecovery || leaseLost.signal.aborted) {
-          const recoveryError = error && (timeout.aborted || !session) ? error : contextError;
+          if (warm && runtime) void closeProjectSession(input.projectId, runtime);
+          const recoveryError = error && (timeout.aborted || !runtime) ? error : contextError;
           deferRunRecovery(input.id, attemptId, recoveryError, response);
           after(() => recoverRuns(input.projectId));
           writeStage("正在恢复项目工作区");
@@ -277,6 +293,10 @@ export async function POST(request: Request) {
         }
 
         const finished = endRun({ id: input.id, attemptId, status, error, resume, response, contextLost, workspaceLost });
+        if (warm && runtime) {
+          if (finished === "completed") parkProjectSession(input.projectId, runtime);
+          else void closeProjectSession(input.projectId, runtime);
+        }
         if (!finished) {
           after(() => recoverRuns(input.projectId));
           writeStage("正在恢复项目工作区");
@@ -285,7 +305,11 @@ export async function POST(request: Request) {
         if (workspaceOpened) {
           after(async () => {
             try {
-              await keepProjectAwake(input.projectId, AbortSignal.timeout(10_000), { resume: false });
+              const sandbox = await keepProjectAwake(input.projectId, AbortSignal.timeout(10_000), { resume: false });
+              if (warm && runtime && sandbox.status === "running" &&
+                sandbox.currentSession().sessionId === runtime.sandbox.currentSession().sessionId) {
+                runtime.sandboxExpiresAt = Math.max(runtime.sandboxExpiresAt, sandbox.expiresAt?.getTime() ?? 0);
+              }
             } catch (cause) {
               console.warn("Could not renew sandbox after task", cause instanceof Error ? cause.name : "Unknown");
             }

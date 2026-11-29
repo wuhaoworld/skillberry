@@ -150,6 +150,26 @@ test("an opened run disallows transparent Sandbox resumes", async t => {
   );
 });
 
+test("a retired run cannot replace or clear the current project's bridge", () => {
+  const first = createRun();
+  const { attemptId: firstAttempt } = store.beginRun(first);
+  assert.equal(store.recordProjectBridge(first.id, firstAttempt, "unattached"), false);
+  assert.equal(store.attachRunSandbox(first.id, firstAttempt, "sandbox-session"), true);
+  assert.equal(store.recordProjectBridge(first.id, firstAttempt, "first-bridge"), true);
+  complete(first, firstAttempt);
+  assert.deepEqual({ ...store.projectBridge(first.projectId) }, {
+    sandboxSessionId: "sandbox-session", commandId: "first-bridge",
+  });
+
+  const second = { ...first, id: randomUUID() };
+  const { attemptId: secondAttempt } = store.beginRun(second);
+  assert.equal(store.attachRunSandbox(second.id, secondAttempt, "sandbox-session"), true);
+  assert.equal(store.recordProjectBridge(second.id, secondAttempt, "second-bridge"), true);
+  assert.equal(store.recordProjectBridge(first.id, firstAttempt, "obsolete-bridge"), false);
+  store.forgetProjectBridge(first.projectId, "first-bridge");
+  assert.equal(store.projectBridge(first.projectId).commandId, "second-bridge");
+});
+
 test("history returns the latest page, older pages, and only changed or newly added rounds", () => {
   const run = createRun();
   for (let index = 0; index < 23; index += 1) {
