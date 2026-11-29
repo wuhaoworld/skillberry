@@ -18,6 +18,7 @@
     "@ai-sdk/sandbox-vercel": "1.0.192",
     "@base-ui/react": "^1.9.0",
     "@shadcn/react": "^0.3.1",
+    "@streamdown/code": "^2.0.1",
     "@vercel/sandbox": "3.9.1",
     "ai": "^7.0.181",
     "class-variance-authority": "^0.7.1",

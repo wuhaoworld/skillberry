@@ -1,13 +1,32 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { code } from "@streamdown/code";
 import { ChevronRight, FileCode2, FileText, Folder, Layers, X } from "lucide-react";
-import { Streamdown } from "streamdown";
+import { Streamdown, type PluginConfig } from "streamdown";
 import { Button } from "@/components/ui/button";
 import { DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import type { InstalledSkill, SkillDetail, SkillFilePreview, SkillMetadataField } from "@/lib/workbench";
 
 const manifestPath = "SKILL.md";
+const markdownPlugins: PluginConfig = { code };
+const highlightableLanguages = new Set<string>(code.getSupportedLanguages());
+const codeLanguageOverrides = new Map([
+  ["h", "c"],
+  ["svg", "xml"],
+]);
+const codeFileClassName = [
+  "[&_[data-streamdown=code-block]]:contents",
+  "[&_[data-streamdown=code-block-header]]:hidden",
+  "[&_[data-streamdown=code-block-body]]:overflow-visible",
+  "[&_[data-streamdown=code-block-body]]:border-0",
+  "[&_[data-streamdown=code-block-body]]:bg-transparent",
+  "[&_[data-streamdown=code-block-body]]:p-0",
+  "[&_pre]:bg-transparent! [&_pre]:whitespace-pre-wrap",
+  // Keep Streamdown's line numbers in the gutter, outside the wrapping text.
+  "[&_pre_code>span]:relative [&_pre_code>span]:ps-10",
+  "[&_pre_code>span]:before:absolute [&_pre_code>span]:before:inset-s-0 [&_pre_code>span]:before:top-0",
+].join(" ");
 const fileTreeRowClassName = "flex w-full cursor-pointer items-center gap-2 rounded-lg py-2 ps-7 pe-3 text-left hover:bg-muted";
 const labels = new Map([
   ["name", "名称"],
@@ -120,18 +139,38 @@ function PreviewStatus({ error, retry }: { error: string; retry: () => void }) {
   );
 }
 
+function asCodeFence(path: string, content: string) {
+  const filename = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+  const extension = filename.slice(filename.lastIndexOf(".") + 1);
+  const language = codeLanguageOverrides.get(extension) ?? extension;
+  if (!highlightableLanguages.has(language)) return undefined;
+
+  // Use a fence longer than any tilde fence in the file so its contents stay literal.
+  let fenceLength = 3;
+  for (const [match] of content.matchAll(/^ {0,3}~{3,}/gm)) {
+    fenceLength = Math.max(fenceLength, match.trimStart().length + 1);
+  }
+  const fence = "~".repeat(fenceLength);
+  return `${fence}${language}\n${content}\n${fence}`;
+}
+
 function FilePreview({ path, file }: { path: string; file: SkillFilePreview }) {
+  const isMarkdown = /\.md$/i.test(path);
+  const markdown = isMarkdown ? file.content : asCodeFence(path, file.content);
+
   return (
     <>
       {file.truncated && <p className="mb-3 text-xs text-muted-foreground">文件较大，仅预览前 262,144 个字符。</p>}
       {!file.content ? (
         <p className="text-sm text-muted-foreground">这个文件为空。</p>
-      ) : /\.md$/i.test(path) ? (
-        <Streamdown mode="static" skipHtml controls={false} className="min-w-0 space-y-4 text-sm/7 wrap-anywhere sm:text-base/7">
-          {file.content}
+      ) : markdown !== undefined ? (
+        <Streamdown mode="static" skipHtml controls={false} plugins={markdownPlugins}
+          codeBlockMaxHeight={isMarkdown ? undefined : 0}
+          className={`min-w-0 space-y-4 text-sm/7 wrap-anywhere sm:text-base/7 ${isMarkdown ? "" : codeFileClassName}`}>
+          {markdown}
         </Streamdown>
       ) : (
-        <pre className="overflow-x-auto rounded-xl border bg-muted/40 p-4 font-mono text-xs/6 sm:text-sm/6">{file.content}</pre>
+        <pre className="font-mono text-xs/6 wrap-anywhere whitespace-pre-wrap sm:text-sm/6">{file.content}</pre>
       )}
     </>
   );
@@ -166,7 +205,7 @@ function SkillDetailBody({ url }: { url: string }) {
         <Files tree={toFileTree(result.files)} selected={selected} onSelect={setSelected} />
       </nav>
       <section key={selected} aria-label={`${selected} 预览`} tabIndex={0}
-        className="min-w-0 overflow-auto overscroll-contain rounded-lg focus-visible:outline-ring sm:pr-1">
+        className="min-w-0 overflow-auto overscroll-contain rounded-lg border border-border/70 p-3 focus-visible:outline-ring sm:p-4">
         {selected === manifestPath ? (
           <>
             <Metadata fields={result.metadata} />
@@ -186,12 +225,12 @@ export function SkillDetailDialog({ url, skill }: { url: string; skill: Installe
 
   return (
     <DialogContent showCloseButton={false}
-      className="flex h-[calc(100dvh-1rem)] max-w-[calc(100%-1rem)] flex-col gap-5 overflow-hidden rounded-2xl p-4 shadow-xl sm:h-[min(52rem,calc(100dvh-3rem))] sm:max-w-[min(72rem,calc(100%-3rem))] sm:gap-7 sm:rounded-3xl sm:p-7">
+      className="flex h-[calc(100dvh-1rem)] max-w-[calc(100%-1rem)] flex-col gap-3 overflow-hidden rounded-2xl p-4 pt-3 shadow-xl scrollbar-thin [&_*]:scrollbar-thin sm:h-[min(52rem,calc(100dvh-3rem))] sm:max-w-[min(72rem,calc(100%-3rem))] sm:gap-4 sm:rounded-3xl sm:p-7 sm:pt-5">
       <header className="flex shrink-0 items-center gap-2.5 sm:gap-3">
-        <span className="grid size-8 shrink-0 place-items-center rounded-lg border bg-muted/30 sm:size-9">
+        <span className="grid size-7 shrink-0 place-items-center rounded-lg border bg-muted/30">
           <Layers className="size-4 text-muted-foreground" aria-hidden="true" />
         </span>
-        <DialogTitle className="min-w-0 truncate text-base/6 font-semibold sm:text-lg/7" title={name}>{name}</DialogTitle>
+        <DialogTitle className="min-w-0 truncate text-base/5 font-semibold sm:text-lg/6" title={name}>{name}</DialogTitle>
         <DialogClose render={<Button className="ml-auto shrink-0" variant="ghost" size="icon-sm" aria-label="关闭 Skill 详情" />}>
           <X className="size-4" />
         </DialogClose>

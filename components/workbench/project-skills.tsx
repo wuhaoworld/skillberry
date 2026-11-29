@@ -158,7 +158,7 @@ export function ProjectSkills({ projectId, onChange }: {
             <>
               <ul className="grid grid-cols-2 gap-3 sm:gap-4">
                 {skills.map(skill => (
-                  <li key={skill.name} className="@container relative flex h-44 min-w-0 flex-col gap-2 rounded-xl border bg-card p-3 text-card-foreground transition-colors has-[button[data-slot=dialog-trigger]:hover]:border-foreground/25 sm:p-4">
+                  <li key={skill.name} className="@container relative flex h-44 min-w-0 flex-col gap-2 rounded-xl border bg-card p-3 text-card-foreground transition-colors hover:bg-muted/65 has-[button[data-slot=dialog-trigger]:hover]:border-foreground/25 sm:p-4 dark:hover:bg-black/15">
                     <DialogTrigger payload={skill} aria-label={`查看 ${skill.name} 详情`}
                       className="absolute inset-0 cursor-pointer rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring" />
                     <div className="flex min-w-0 shrink-0 items-center justify-between gap-2">
